@@ -1,3 +1,5 @@
+export type { AionAgentChannelsProps } from "../AionAgentChannels";
+export { AionAgentChannels } from "../AionAgentChannels";
 export type {
   AionAgentProfileAdditionalDetail,
   AionAgentProfileDialogProps,
