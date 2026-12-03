@@ -181,10 +181,15 @@ export interface ChatRun {
 }
 
 /** Ordered reference to one renderer-visible conversation item. */
-export type ChatTranscriptItem =
+export type ChatTranscriptItem = (
   | { readonly type: "message"; readonly id: MessageId }
   | { readonly type: "artifact"; readonly id: ArtifactRecordId }
-  | { readonly type: "task"; readonly id: TaskId };
+  | { readonly type: "task"; readonly id: TaskId }
+) & {
+  /** GetContext entries keep their recorded positions on subsequent live updates. */
+  readonly source?: "context";
+  readonly turnId?: TurnId;
+};
 
 /** Normalized state consumed by headless hooks and view components. */
 export interface ChatConversationState {

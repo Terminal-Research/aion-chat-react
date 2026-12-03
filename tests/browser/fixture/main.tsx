@@ -20,6 +20,7 @@ import { FakeAionChatTransport } from "../../../src/testing";
 import "../../../src/styles/aion-chat.css";
 import "./fixture.css";
 import { replyTransport } from "./reply-transport";
+import { restoredThread, transcriptTransport } from "./transcript";
 
 const fixtureOptions = new URLSearchParams(location.search);
 
@@ -181,6 +182,7 @@ const directory: AionConversationDirectory = {
     });
   },
   load: async (agent, contextId) => {
+    if (fixtureOptions.has("transcript")) return restoredThread(agent, contextId);
     if (fixtureOptions.has("deferred-history")) {
       await new Promise<void>((resolve) => {
         window.addEventListener("load-history", () => resolve(), { once: true });
@@ -263,7 +265,8 @@ createRoot(document.getElementById("root")!).render(
           conversationDirectory={directory}
           conversationUpdatesSource={new URLSearchParams(location.search).has("updates") ? updatesSource : undefined}
           conversationStore={store}
-          transport={fixtureOptions.has("reply-space") ? replyTransport : transport}
+          transport={fixtureOptions.has("transcript") ? transcriptTransport :
+            fixtureOptions.has("reply-space") ? replyTransport : transport}
           attachmentUploader={{
             upload: (file) =>
               Promise.resolve({

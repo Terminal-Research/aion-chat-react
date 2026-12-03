@@ -480,6 +480,8 @@ function validTranscriptItem(value: unknown): value is ChatTranscriptItem {
   return Boolean(
     candidate &&
       ["message", "artifact", "task"].includes(candidate.type as string) &&
+      (candidate.source === undefined || candidate.source === "context") &&
+      (candidate.turnId === undefined || nonEmpty(candidate.turnId)) &&
       nonEmpty(candidate.id),
   );
 }

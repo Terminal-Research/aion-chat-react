@@ -3,7 +3,6 @@ import type {
   ChatAgent,
   ChatArtifact,
   ChatConversationState,
-  ChatMessage,
   ChatTranscriptItem,
   ContextId,
 } from "../model";
@@ -314,16 +313,6 @@ export function normalizeAionContextSummaries(
   };
 }
 
-function appendUniqueMessages(
-  history: readonly ChatMessage[],
-  statusMessage: ChatMessage | undefined,
-): readonly ChatMessage[] {
-  return statusMessage &&
-    !history.some((message) => message.id === statusMessage.id)
-    ? [...history, statusMessage]
-    : history;
-}
-
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
@@ -403,17 +392,19 @@ export function normalizeAionRemoteConversation(
   const normalizedArtifacts = events.flatMap((event) =>
     event.type === "artifact.updated" ? [event.artifact] : [],
   );
-  const messages = appendUniqueMessages(task.history, task.status.message);
+  const messages = task.history;
   const transcript: ChatTranscriptItem[] = [
     ...messages.map((message) => ({
       type: "message" as const,
       id: message.id,
+      source: "context" as const,
     })),
     ...normalizedArtifacts.map((artifact) => ({
       type: "artifact" as const,
       id: artifact.id,
+      source: "context" as const,
     })),
-    { type: "task", id: task.id },
+    { type: "task", id: task.id, source: "context" },
   ];
 
   return {

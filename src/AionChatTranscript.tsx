@@ -28,7 +28,7 @@ import type { AionChatResponseMetadata } from "./AionChatResponseActions";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 
 /** One fully resolved item rendered by the transcript. */
-export type AionChatTranscriptEntry =
+export type AionChatTranscriptEntry = (
   | {
       readonly type: "message";
       readonly message: ChatMessage;
@@ -36,7 +36,8 @@ export type AionChatTranscriptEntry =
       readonly responseMetadata?: AionChatResponseMetadata;
     }
   | { readonly type: "artifact"; readonly artifact: ChatArtifact }
-  | { readonly type: "task"; readonly task: ChatTask };
+  | { readonly type: "task"; readonly task: ChatTask }
+) & { readonly source?: "context"; readonly turnId?: string };
 
 /** Props supplied to the transcript empty-state slot. */
 export interface AionChatEmptyStateProps
@@ -136,11 +137,11 @@ function visibleTranscriptEntries(
 ): readonly VisibleTranscriptEntry[] {
   const responsesByTask = new Map<string, AssistantResponse>();
   for (const entry of entries) {
-    if (entry.type !== "artifact") continue;
+    if (entry.source === "context" || entry.type !== "artifact") continue;
     const { artifact } = entry;
     const isAnswer = artifact.artifactId === "aion:assistant-answer";
     if (!isAnswer && !isResponseStream(entry)) continue;
-    const taskKey = JSON.stringify([artifact.contextId, artifact.taskId]);
+    const taskKey = JSON.stringify([artifact.contextId, artifact.taskId, entry.turnId]);
     const response = responsesByTask.get(taskKey) ?? {};
     if (isAnswer) response.answer = entry;
     else response.stream = entry;
@@ -148,11 +149,11 @@ function visibleTranscriptEntries(
   }
 
   for (const entry of entries) {
-    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    if (entry.source === "context" || entry.type !== "message" || entry.message.role !== "assistant") continue;
     const taskId = entry.message.taskId ?? entry.responseMetadata?.taskId;
     const contextId = entry.message.contextId ?? entry.responseMetadata?.contextId;
     const response = taskId && contextId
-      ? responsesByTask.get(JSON.stringify([contextId, taskId])) : undefined;
+      ? responsesByTask.get(JSON.stringify([contextId, taskId, entry.turnId])) : undefined;
     if (!response) continue;
     if (response.answer) {
       const messageType = entry.message.metadata?.["aion:messageType"];

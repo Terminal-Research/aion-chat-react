@@ -34,13 +34,19 @@ function appendTranscriptItem(
     : [...items, item];
 }
 
+function earlierMessage(item: ChatTranscriptItem, turnId: TurnId): boolean {
+  return item.type === "message" && (item.source === "context" ||
+    (item.turnId !== undefined && item.turnId !== turnId));
+}
+
 function appendMessageItems(
   items: readonly ChatTranscriptItem[],
   messages: readonly ChatMessage[],
+  turnId: TurnId,
 ): readonly ChatTranscriptItem[] {
   return messages.reduce<readonly ChatTranscriptItem[]>(
     (current, message) =>
-      appendTranscriptItem(current, { type: "message", id: message.id }),
+      appendTranscriptItem(current, { type: "message", id: message.id, turnId }),
     items,
   );
 }
@@ -269,6 +275,7 @@ export function reduceChatConversation(
         transcript: appendTranscriptItem(state.transcript, {
           type: "message",
           id: event.userMessage.id,
+          turnId: event.turnId,
         }),
         activeRun: {
           requestId: event.requestId,
@@ -306,8 +313,12 @@ export function reduceChatConversation(
 
   let next = withSeenEvent(state, event);
 
+  const previousReply = (id: MessageId, turnId: TurnId) =>
+    next.transcript.some((entry) => entry.id === id && earlierMessage(entry, turnId));
+
   switch (event.type) {
     case "message.received":
+      if (previousReply(event.message.id, event.turnId)) return next;
       return {
         ...next,
         contextId: event.message.contextId ?? next.contextId,
@@ -315,6 +326,7 @@ export function reduceChatConversation(
         transcript: appendTranscriptItem(next.transcript, {
           type: "message",
           id: event.message.id,
+          turnId: event.turnId,
         }),
         turns: updateTurn(next.turns, event.turnId, (turn) =>
           addAssistantMessage(turn, event.message, event.occurredAt),
@@ -322,6 +334,7 @@ export function reduceChatConversation(
       };
 
     case "message.delta": {
+      if (previousReply(event.messageId, event.turnId)) return next;
       const message = next.messages.find(
         (candidate) => candidate.id === event.messageId,
       ) ?? {
@@ -342,6 +355,7 @@ export function reduceChatConversation(
         transcript: appendTranscriptItem(next.transcript, {
           type: "message",
           id: event.messageId,
+          turnId: event.turnId,
         }),
         turns: updateTurn(next.turns, event.turnId, (turn) =>
           addAssistantMessage(turn, message, event.occurredAt),
@@ -352,13 +366,17 @@ export function reduceChatConversation(
     case "task.received": {
       const status = turnStatusForTask(event.task.status.state);
       const previousMessages = new Map(next.messages.map((message) => [message.id, message]));
+      const priorMessages = new Set(next.transcript.flatMap((item) =>
+        earlierMessage(item, event.turnId)
+          ? [item.id] : [],
+      ));
       const statusMessage = event.task.status.message;
-      const taskMessages = event.task.history.map((message) => {
+      const taskMessages = event.task.history.filter((message) => !priorMessages.has(message.id)).map((message) => {
         const statusOnly = message.statusOnly || previousMessages.get(message.id)?.statusOnly ||
           (event.task.status.state !== "completed" && message.id === statusMessage?.id);
         return statusOnly ? { ...message, statusOnly: true } : message;
       });
-      if (statusMessage && !taskMessages.some((message) => message.id === statusMessage.id)) {
+      if (statusMessage && !priorMessages.has(statusMessage.id) && !taskMessages.some((message) => message.id === statusMessage.id)) {
         taskMessages.push({
           ...statusMessage,
           statusOnly: statusMessage.statusOnly || previousMessages.get(statusMessage.id)?.statusOnly ||
@@ -366,7 +384,7 @@ export function reduceChatConversation(
         });
       }
       const transcript = appendTranscriptItem(
-        appendMessageItems(next.transcript, taskMessages),
+        appendMessageItems(next.transcript, taskMessages, event.turnId),
         { type: "task", id: event.task.id },
       );
       next = {
@@ -418,11 +436,14 @@ export function reduceChatConversation(
             artifactIds: [],
           };
 
+      const visibleMessage = event.message && !previousReply(event.message.id, event.turnId)
+        ? event.message : undefined;
       const transcript = appendTranscriptItem(
-        event.message
+        visibleMessage
           ? appendTranscriptItem(next.transcript, {
               type: "message",
-              id: event.message.id,
+              id: visibleMessage.id,
+              turnId: event.turnId,
             })
           : next.transcript,
         { type: "task", id: event.taskId },
@@ -431,10 +452,10 @@ export function reduceChatConversation(
         ...next,
         contextId: event.contextId || next.contextId,
         tasks: { ...next.tasks, [event.taskId]: task },
-        messages: event.message
+        messages: visibleMessage
           ? upsertById(next.messages, {
-              ...event.message,
-              statusOnly: event.message.statusOnly || event.state !== "completed",
+              ...visibleMessage,
+              statusOnly: visibleMessage.statusOnly || event.state !== "completed",
             })
           : next.messages,
         transcript,
@@ -445,8 +466,8 @@ export function reduceChatConversation(
             status,
             event.occurredAt,
           );
-          return event.message
-            ? addAssistantMessage(withTask, event.message, event.occurredAt)
+          return visibleMessage
+            ? addAssistantMessage(withTask, visibleMessage, event.occurredAt)
             : withTask;
         }),
       };
@@ -454,9 +475,25 @@ export function reduceChatConversation(
     }
 
     case "artifact.updated": {
-      const existing = next.artifacts[event.artifact.id];
-      const artifactTask = next.tasks[event.artifact.taskId];
-      const artifact = mergeArtifact(existing, event.artifact, event.append);
+      const incoming = event.artifact;
+      const responseArtifact = ["aion:assistant-answer", "aion:stream-delta", "stream_delta"].includes(incoming.artifactId);
+      const previous = responseArtifact && next.transcript.find((item) =>
+        item.type === "artifact" && item.id === incoming.id,
+      );
+      const reused = previous && (previous.source === "context" ||
+        (previous.turnId !== undefined && previous.turnId !== event.turnId));
+      const id = reused ? JSON.stringify([incoming.id, event.turnId]) : incoming.id;
+      const artifactTask = next.tasks[incoming.taskId];
+      let existing = next.artifacts[id];
+      if (!existing && event.append && previous && previous.source === "context") {
+        const turn = next.turns.find((candidate) => candidate.id === event.turnId);
+        // Continue the stored partial only when resuming its original request.
+        if (next.transcript.some((item) => item.type === "message" &&
+            item.source === "context" && item.id === turn?.userMessageId)) {
+          existing = next.artifacts[incoming.id];
+        }
+      }
+      const artifact = mergeArtifact(existing, { ...incoming, id }, event.append);
       return {
         ...next,
         contextId: event.artifact.contextId || next.contextId,
@@ -464,6 +501,7 @@ export function reduceChatConversation(
         transcript: appendTranscriptItem(next.transcript, {
           type: "artifact",
           id: artifact.id,
+          turnId: event.turnId,
         }),
         tasks: artifactTask
           ? {

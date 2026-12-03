@@ -127,7 +127,7 @@ describe("reduceChatConversation", () => {
       message: assistantMessage,
     });
     expect(result.transcript.slice(-2)).toEqual([
-      { type: "message", id: "message-assistant-1" },
+      { type: "message", id: "message-assistant-1", turnId: "turn-1" },
       { type: "task", id: "task-1" },
     ]);
   });
@@ -352,7 +352,30 @@ describe("reduceChatConversation", () => {
     ]);
   });
 
-  it("retains message and artifact order across multiple turns", () => {
+  it("continues an appended stream from the restored request and preserves its earlier message", () => {
+    const user = userMessage();
+    const earlier: ChatMessage = { ...user, id: "previous", role: "assistant",
+      parts: [{ type: "text", text: "Recorded" }] };
+    const id = "task:aion:stream-delta";
+    const artifact = { id, taskId: "task", contextId: "context", artifactId: "aion:stream-delta",
+      parts: [{ type: "text" as const, text: "Partial" }], lastChunk: false };
+    let state = reduceChatConversation({ ...createChatConversationState("context"),
+      messages: [earlier, user], artifacts: { [id]: artifact },
+      transcript: [{ type: "message", id: earlier.id, source: "context" },
+        { type: "message", id: user.id, source: "context" }, { type: "artifact", id, source: "context" }],
+    }, startedEvent());
+    const base = { requestId: "request-1", turnId: "turn-1", occurredAt: UPDATED_AT };
+    state = reduceChatConversation(state, { ...base, type: "message.received", eventId: "replay",
+      message: { ...earlier, parts: [{ type: "text", text: "Stale update" }] } });
+    state = reduceChatConversation(state, { ...base, type: "artifact.updated", eventId: "suffix",
+      append: true, artifact: { ...artifact, parts: [{ type: "text", text: " reply" }] } });
+    expect(state.messages[0]).toEqual(earlier);
+    const liveArtifact = state.turns[0]!.artifactIds[0]!;
+    expect(getChatText(state.artifacts[liveArtifact]!.parts)).toBe("Partial reply");
+    expect(getChatText(state.artifacts[id]!.parts)).toBe("Partial");
+  });
+
+  it.each(["task-1", "task-2"])("retains both turns when the next response uses %s", (secondTaskId) => {
     let state = reduceChatConversation(
       createChatConversationState("conversation-1"),
       startedEvent(),
@@ -400,20 +423,23 @@ describe("reduceChatConversation", () => {
       turnId: "turn-2",
       append: false,
       artifact: {
-        id: "task-2:aion:stream-delta",
+        id: `${secondTaskId}:aion:stream-delta`,
         artifactId: "aion:stream-delta",
-        taskId: "task-2",
+        taskId: secondTaskId,
         contextId: "context-1",
         parts: [{ type: "text", text: "Second answer" }],
         lastChunk: true,
       },
     });
 
+    const secondArtifact = state.turns[1]!.artifactIds[0]!;
+    expect(getChatText(state.artifacts[secondArtifact]!.parts)).toBe("Second answer");
+    expect(getChatText(state.artifacts["task-1:aion:stream-delta"]!.parts)).toBe("First answer");
     expect(state.transcript).toEqual([
-      { type: "message", id: "message-user-1" },
-      { type: "artifact", id: "task-1:aion:stream-delta" },
-      { type: "message", id: "message-user-2" },
-      { type: "artifact", id: "task-2:aion:stream-delta" },
+      { type: "message", id: "message-user-1", turnId: "turn-1" },
+      { type: "artifact", id: "task-1:aion:stream-delta", turnId: "turn-1" },
+      { type: "message", id: "message-user-2", turnId: "turn-2" },
+      { type: "artifact", id: secondArtifact, turnId: "turn-2" },
     ]);
   });
 });
