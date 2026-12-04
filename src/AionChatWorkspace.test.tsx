@@ -19,9 +19,11 @@ import { createAionConversationSnapshot } from "./conversations/snapshot";
 import {
   type ChatAgent,
   type ChatConversationState,
+  type ChatPart,
   createChatConversationState,
 } from "./model";
 import type { AionAgentProfileSource } from "./profile";
+import { createBrowserAionConversationStore } from "./storage/browser";
 import { FakeAionChatTransport } from "./testing/fake-transport";
 
 const CATALOG: AionAgentCatalog = {
@@ -71,6 +73,94 @@ function conversationWithMessage(
 afterEach(cleanup);
 
 describe("AionChatWorkspace", () => {
+  it.each<ChatPart>([
+    { type: "file", file: { name: "report.pdf", url: "https://files.test/temporary-grant" } },
+    { type: "text", text: "With custom input", metadata: { token: "temporary-grant" } },
+    { type: "data", data: { value: 42, token: "temporary-grant" } },
+  ])("keeps a failed draft visible when its original $type input must be supplied again", async (part) => {
+    const agent: ChatAgent = { id: "agent", title: "Chat agent", availability: "available" };
+    const contextId = "local";
+    const now = "2026-12-04T12:00:00Z";
+    const snapshot = createAionConversationSnapshot({
+      ...createChatConversationState(contextId, agent), contextId,
+      messages: [{ id: "message", role: "user", parts: [part], createdAt: now, contextId }],
+      transcript: [{ type: "message", id: "message" }],
+      turns: [{ id: "turn", userMessageId: "message", requestIds: ["request"], status: "failed",
+        createdAt: now, updatedAt: now, assistantMessageIds: [], taskIds: [], artifactIds: [],
+        error: { code: "offline", message: "Offline.", retryable: true } }],
+    }, { localDraft: true });
+    expect(JSON.stringify(snapshot)).not.toContain("temporary-grant");
+    const transport = new FakeAionChatTransport(() => []);
+    render(<AionChatWorkspace fixedAgent={agent} fixedContextId={contextId} transport={transport}
+      conversationStore={createInMemoryAionConversationStore([snapshot])}
+      conversationDirectory={{
+        list: () => Promise.resolve({ contexts: [] }),
+        load: () => Promise.reject(new AionConversationDirectoryError("context_not_found", "Missing", false)),
+      }} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Send a new message with the original");
+    expect(screen.getByRole("log")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(transport.requests).toEqual([]);
+  });
+
+  it("reopens a failed first send and retries the original message only when asked", async () => {
+    const agent: ChatAgent = { id: "agent", title: "Chat agent", availability: "available" };
+    const openStore = () => createBrowserAionConversationStore({ scopeKey: "failed-first-send" });
+    const store = openStore();
+    const load = vi.fn<AionConversationDirectory["load"]>().mockRejectedValue(
+      new AionConversationDirectoryError("context_not_found", "Missing thread", false),
+    );
+    const directory: AionConversationDirectory = { list: () => Promise.resolve({ contexts: [] }), load };
+    const transport = new FakeAionChatTransport((request) => {
+      if (request.attempt === 1) throw new Error("Connection lost");
+      return [{ event: {
+        type: "task.status-changed", eventId: "ack", occurredAt: request.message.createdAt,
+        requestId: request.requestId, turnId: request.turnId, contextId: request.contextId!,
+        taskId: "task", state: "completed", final: true,
+      } }];
+    });
+    const onContextChange = vi.fn();
+    const props = { fixedAgent: agent, transport, conversationDirectory: directory, onContextChange };
+    const first = render(<AionChatWorkspace {...props} conversationStore={store} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Chat message" }), {
+      target: { value: "Please keep this message" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Connection lost");
+    const [original] = transport.requests;
+    if (!original?.contextId) throw new Error("Expected a send with a context ID");
+    const contextId = original.contextId;
+    await waitFor(async () => {
+      expect((await store.load(agent.id, contextId))?.conversation.turns[0]?.status).toBe("failed");
+    });
+    first.unmount();
+    onContextChange.mockClear();
+
+    const restored = render(<AionChatWorkspace {...props} conversationStore={openStore()} selectedContextId={contextId} />);
+    await waitFor(() => expect(load).toHaveBeenCalledWith(agent, contextId, expect.anything()));
+    expect(await within(await screen.findByRole("log")).findByText("Please keep this message")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Connection lost");
+    expect(onContextChange).not.toHaveBeenCalled();
+    expect(transport.requests).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(async () => {
+      expect((await store.load(agent.id, contextId))?.conversation.tasks.task?.status.state).toBe("completed");
+    });
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]).toMatchObject({
+      contextId, message: original.message, turnId: original.turnId, attempt: 2,
+    });
+    expect(transport.requests[1]?.requestId).not.toBe(original.requestId);
+    expect((await store.load(agent.id, contextId))?.localDraft).toBeUndefined();
+
+    restored.unmount();
+    render(<AionChatWorkspace {...props} conversationStore={openStore()} selectedContextId={contextId} />);
+    await waitFor(() => expect(onContextChange).toHaveBeenCalledWith(undefined));
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(transport.requests).toHaveLength(2);
+  });
+
   it.each([false, true])("blocks chat during deletion and keeps an in-progress retry available with live updates=%s", async (withUpdates) => {
     const agent: ChatAgent = {
       id: "distribution-1", title: "Status agent", availability: "available",

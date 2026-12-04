@@ -424,6 +424,13 @@ Hosts that store navigation in the URL can pass `selectedAgentIdentityId` and
 `onContextChange`. A saved agent opens directly on Threads. Pass a thread ID to
 open its conversation or `null` to show the agent's thread list.
 
+If a first send fails before the server confirms the new thread, reopening
+its URL restores the cached conversation when `GetContext` reports it missing.
+The user can select **Retry** to resend a failed text message in that thread.
+For attachments or structured data, the user can send a new message with the
+original content. A matching server reply, task, artifact, or directory result
+ends local recovery. An access denial always takes precedence over the cache.
+
 The workspace also supports `fixedAgent`, `fixedContextId`, and
 `startNewConversation`. A remote directory is intentionally optional so known
 public agents can chat without exposing anonymous conversation history.

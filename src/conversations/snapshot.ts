@@ -155,7 +155,10 @@ function safePart(part: ChatPart): ChatPart {
 
 function safeMessage(message: ChatMessage): ChatMessage {
   const messageType = message.metadata?.["aion:messageType"];
+  const requiresInput = message.role === "user" && (message.retryRequiresOriginalInput ||
+    message.metadata || message.parts.some((part) => part.type !== "text" || part.metadata));
   return {
+    ...(requiresInput ? { retryRequiresOriginalInput: true } : {}),
     id: message.id,
     role: message.role,
     parts: message.parts.map(safePart),
@@ -320,6 +323,11 @@ export function createAionConversationSnapshot(
     throw new Error("A conversation snapshot requires an agent and context.");
   }
   const updatedAt = options.updatedAt ?? new Date().toISOString();
+  // A user turn can be saved before its request reaches the agent.
+  const localDraft = options.localDraft &&
+    !Object.values(conversation.tasks).some((task) => task.contextId === contextId) &&
+    !Object.values(conversation.artifacts).some((artifact) => artifact.contextId === contextId) &&
+    !conversation.messages.some((message) => message.role === "assistant" && message.contextId === contextId);
   return {
     version: AION_CONVERSATION_SNAPSHOT_VERSION,
     agentId,
@@ -329,7 +337,7 @@ export function createAionConversationSnapshot(
     createdAt: options.createdAt ?? initialTimestamp(conversation) ?? updatedAt,
     updatedAt,
     conversation: safeConversation(conversation),
-    ...(options.localDraft && conversation.turns.length === 0 ? { localDraft: true } : {}),
+    ...(localDraft ? { localDraft: true } : {}),
   };
 }
 
@@ -385,6 +393,7 @@ function validMessage(value: unknown): value is ChatMessage {
     candidate &&
       nonEmpty(candidate.id) &&
       ["user", "assistant", "system"].includes(candidate.role as string) &&
+      (candidate.retryRequiresOriginalInput === undefined || candidate.retryRequiresOriginalInput === true) &&
       Array.isArray(candidate.parts) &&
       candidate.parts.every(validPart) &&
       (candidate.extensions === undefined || stringArray(candidate.extensions)) &&
@@ -550,9 +559,10 @@ export function parseAionConversationSnapshot(
   };
 }
 
-/** @internal Returns an isolated validated copy of one snapshot. */
+/** @internal Copies a snapshot, preserving any prior server confirmation for the same cache entry. */
 export function cloneAionConversationSnapshot(
   snapshot: AionConversationSnapshot,
+  previous?: AionConversationSnapshot,
 ): AionConversationSnapshot {
   const parsed = parseAionConversationSnapshot(
     JSON.parse(JSON.stringify(snapshot)) as unknown,
@@ -560,5 +570,7 @@ export function cloneAionConversationSnapshot(
   if (!parsed) {
     throw new Error("The conversation snapshot is invalid.");
   }
-  return parsed;
+  return parsed.localDraft && previous && !previous.localDraft
+    ? { ...parsed, localDraft: undefined }
+    : parsed;
 }

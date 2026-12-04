@@ -11,6 +11,8 @@ export interface AionChatTaskActivityProps
 /** Props supplied to an error slot. */
 export interface AionChatErrorProps extends HTMLAttributes<HTMLDivElement> {
   readonly error: ChatError;
+  /** Retry the failed send when its original message is available. */
+  readonly onRetry?: () => void;
 }
 
 interface TaskStatusPresentation {
@@ -101,6 +103,7 @@ export const AionChatTaskActivity = memo(function AionChatTaskActivity({
 /** Renders a transport-safe chat error without exposing raw exception data. */
 export const AionChatError = memo(function AionChatError({
   error,
+  onRetry,
   className,
   role = "alert",
   ...props
@@ -113,6 +116,7 @@ export const AionChatError = memo(function AionChatError({
       {...props}
     >
       {error.message}
+      {onRetry && <button type="button" onClick={onRetry}>Retry</button>}
     </div>
   );
 });

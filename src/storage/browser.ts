@@ -140,16 +140,28 @@ export function createBrowserAionConversationStore(
       );
     },
     save(agentId, snapshot) {
-      const copy = cloneAionConversationSnapshot(snapshot);
-      if (copy.agentId !== agentId) {
+      if (snapshot.agentId !== agentId) {
         throw new Error("The conversation snapshot belongs to another agent.");
       }
-      const snapshots = read().filter(
-        (candidate) =>
-          candidate.agentId !== agentId ||
-          candidate.contextId !== copy.contextId,
+      const snapshots = read();
+      const index = snapshots.findIndex(
+        (candidate) => candidate.agentId === agentId && candidate.contextId === snapshot.contextId,
       );
+      const previous = index < 0 ? undefined : snapshots.splice(index, 1)[0];
+      const copy = cloneAionConversationSnapshot(snapshot, previous);
       write([...snapshots, copy]);
+      return Promise.resolve();
+    },
+    confirmDrafts(agentId, contextIds) {
+      const snapshots = read();
+      let changed = false;
+      for (const [index, current] of snapshots.entries()) {
+        if (current.agentId === agentId && current.localDraft && contextIds.has(current.contextId)) {
+          snapshots[index] = { ...current, localDraft: undefined };
+          changed = true;
+        }
+      }
+      if (changed) write(snapshots);
       return Promise.resolve();
     },
     remove(agentId, contextId) {

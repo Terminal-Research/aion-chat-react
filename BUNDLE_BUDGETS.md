@@ -14,7 +14,7 @@ byte-level noise while material growth requires an explicit review.
 
 | Entry | Baseline raw | Baseline gzip | Raw budget | Gzip budget |
 | --- | ---: | ---: | ---: | ---: |
-| Core `dist/index.js` | 125.4 kB | 33.8 kB | 124 KiB | 33.5 KiB |
+| Core `dist/index.js` | 127.6 kB | 34.4 kB | 126 KiB | 34 KiB |
 | Profile `dist/profile.js` | 15.1 kB | 5.2 kB | 18 KiB | 6 KiB |
 | Direct A2A `dist/a2a/direct.js` | 32.5 kB | 10.4 kB | 33 KiB | 11 KiB |
 | Apollo `dist/graphql/apollo.js` | 42.0 kB | 13.3 kB | 42 KiB | 13.25 KiB |
@@ -26,6 +26,9 @@ byte-level noise while material growth requires an explicit review.
 
 On 2026-12-03 the core entry measured 120,913 raw bytes and 32,676 gzip bytes. It includes the restored
 transcript, its task details, and per-turn reconciliation for live replies.
+
+On 2026-12-04, failed first-send recovery and manual retry increased the core
+from 124,388 to 127,556 raw bytes and from 33,657 to 34,432 gzip bytes.
 
 The core entry includes the default message, activity, Markdown, motion,
 conversation storage, and workspace navigation. The profile view is loaded

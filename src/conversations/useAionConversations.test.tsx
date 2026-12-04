@@ -13,6 +13,7 @@ import type {
   AionConversationDirectoryPage,
 } from "./directory";
 import { createInMemoryAionConversationStore } from "./memory-store";
+import { AionConversationDirectoryError } from "./directory-error";
 import { createAionConversationSnapshot } from "./snapshot";
 import { useAionConversations } from "./useAionConversations";
 
@@ -81,6 +82,100 @@ function deferredPage() {
 }
 
 describe("useAionConversations", () => {
+  it("persists context confirmation during a send before the stream finishes", async () => {
+    const store = createInMemoryAionConversationStore();
+    const hook = renderHook(() => useAionConversations({ store, agent: FIRST_AGENT, createId: () => "draft" }));
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    act(() => { hook.result.current.createConversation(); });
+    const now = "2026-09-03T12:00:00Z";
+    const running: ChatConversationState = {
+      ...remoteConversation("draft"),
+      activeRun: { requestId: "request", turnId: "turn", attempt: 1, status: "running", startedAt: now },
+    };
+    act(() => hook.result.current.saveConversation(running));
+    await waitFor(async () => expect((await store.load(FIRST_AGENT.id, "draft"))?.localDraft).toBe(true));
+    act(() => hook.result.current.saveConversation({
+      ...running, tasks: { task: { id: "task", contextId: "draft", status: { state: "working" }, history: [], artifactIds: [] } },
+    }));
+    await waitFor(async () => {
+      const snapshot = await store.load(FIRST_AGENT.id, "draft");
+      expect(snapshot?.conversation.tasks.task?.status.state).toBe("working");
+      expect(snapshot?.localDraft).toBeUndefined();
+    });
+  });
+
+  it.each(["first page", "next page", "refresh", "custom store"])("persists confirmation from the %s for only the listed agent and context", async (source) => {
+    const draft = createAionConversationSnapshot(remoteConversation("draft"), { localDraft: true });
+    const otherAgent = createAionConversationSnapshot({ ...draft.conversation, agent: SECOND_AGENT }, { localDraft: true });
+    const otherDraft = createAionConversationSnapshot(remoteConversation("other"), { localDraft: true });
+    const memory = createInMemoryAionConversationStore([draft, otherAgent, otherDraft]);
+    const store = source === "custom store" ? { ...memory, confirmDrafts: undefined } : memory;
+    const confirmed = { contexts: [remoteContext("draft", "2026-09-03T14:00:00Z")] };
+    const list = vi.fn<AionConversationDirectory["list"]>().mockResolvedValue(confirmed);
+    if (source === "next page" || source === "refresh") list.mockResolvedValueOnce({ contexts: [], nextOffset: 1 });
+    const directory: AionConversationDirectory = {
+      list,
+      load: () => Promise.reject(new AionConversationDirectoryError("context_not_found", "Missing", false)),
+    };
+    const hook = renderHook(() => useAionConversations({ store, directory, agent: FIRST_AGENT }));
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    if (source === "next page") await act(() => hook.result.current.loadMoreConversations());
+    if (source === "refresh") await act(() => hook.result.current.refreshMetadata());
+    await waitFor(async () => expect((await store.load(FIRST_AGENT.id, "draft"))?.localDraft).toBeUndefined());
+    expect(hook.result.current.summaries.find((item) => item.contextId === "draft")).toMatchObject({ contextId: "draft" });
+    expect(hook.result.current.summaries.find((item) => item.contextId === "draft")?.localDraft).toBeUndefined();
+    expect((await store.load(FIRST_AGENT.id, "other"))?.localDraft).toBe(true);
+    expect((await store.load(SECOND_AGENT.id, "draft"))?.localDraft).toBe(true);
+    hook.unmount();
+
+    // A delayed writer with an older view of this draft cannot reopen a deleted server thread.
+    await store.save(FIRST_AGENT.id, draft);
+    list.mockResolvedValue({ contexts: [] });
+    const unavailable = vi.fn();
+    const reopened = renderHook(() => useAionConversations({
+      store, directory, agent: FIRST_AGENT, selectedContextId: "draft", onContextUnavailable: unavailable,
+    }));
+    await waitFor(() => expect(unavailable).toHaveBeenCalled());
+    expect(reopened.result.current.conversation).toBeUndefined();
+  });
+
+  it("honors access denial when a saved draft is selected", async () => {
+    const draft = createAionConversationSnapshot(remoteConversation("draft"), { localDraft: true });
+    const store = createInMemoryAionConversationStore([draft]);
+    const unavailable = vi.fn();
+    const directory: AionConversationDirectory = {
+      list: () => Promise.resolve({ contexts: [] }),
+      load: () => Promise.reject(new AionConversationDirectoryError("access_denied", "Denied", false)),
+    };
+    const hook = renderHook(() => useAionConversations({
+      store, directory, agent: FIRST_AGENT, selectedContextId: "draft", onContextUnavailable: unavailable,
+    }));
+    await waitFor(() => expect(unavailable).toHaveBeenCalled());
+    expect(hook.result.current.conversation).toBeUndefined();
+  });
+
+  it("honors a directory confirmation that arrives while the selected context is loading", async () => {
+    const draft = createAionConversationSnapshot(remoteConversation("draft"), { localDraft: true });
+    const store = createInMemoryAionConversationStore([draft]);
+    const listing = deferredPage();
+    let rejectLoad!: (error: Error) => void;
+    const loading = new Promise<never>((_, reject) => { rejectLoad = reject; });
+    const load = vi.fn(() => loading);
+    const directory: AionConversationDirectory = { list: () => listing.promise, load };
+    const unavailable = vi.fn();
+    const hook = renderHook(() => useAionConversations({
+      store, directory, agent: FIRST_AGENT, selectedContextId: "draft", onContextUnavailable: unavailable,
+    }));
+    await waitFor(() => expect(load).toHaveBeenCalledOnce());
+    await act(async () => {
+      listing.resolve({ contexts: [remoteContext("draft", "2026-09-03T14:00:00Z")] });
+      rejectLoad(new AionConversationDirectoryError("context_not_found", "Missing", false));
+      await listing.promise;
+    });
+    await waitFor(() => expect(unavailable).toHaveBeenCalled());
+    expect(hook.result.current.conversation).toBeUndefined();
+  });
+
   it("waits for pagination before refreshing all loaded metadata", async () => {
     const store = createInMemoryAionConversationStore();
     const firstPage = {

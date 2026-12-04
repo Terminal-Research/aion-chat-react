@@ -214,12 +214,14 @@ describe("AionChatProvider", () => {
       }),
     });
 
-    await act(async () => result.current.actions.send());
+    const metadata = { disposition: "review" };
+    await act(async () => result.current.actions.send({ metadata }));
     expect(result.current.meta.canRetry).toBe(true);
 
     await act(async () => result.current.actions.retry());
 
     expect(transport.requests.map((request) => request.attempt)).toEqual([1, 2]);
+    expect(transport.requests.map((request) => request.metadata)).toEqual([metadata, metadata]);
     expect(transport.requests[1]?.turnId).toBe(transport.requests[0]?.turnId);
     expect(result.current.state.conversation.turns).toHaveLength(1);
     expect(result.current.state.conversation.messages).toHaveLength(1);

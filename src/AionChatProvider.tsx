@@ -223,6 +223,7 @@ export function AionChatProvider({
   const conversationRef = useRef(localConversation);
   const attachmentsRef = useRef(attachments);
   const abortRef = useRef<AbortController | undefined>(undefined);
+  const retryMetadataRef = useRef<Pick<AionChatRequest, "requestId" | "metadata">>(undefined);
   const uploadAbortControllersRef = useRef(
     new Map<AttachmentId, AbortController>(),
   );
@@ -259,6 +260,7 @@ export function AionChatProvider({
     return () => {
       abortRef.current?.abort();
       abortRef.current = undefined;
+      retryMetadataRef.current = undefined;
     };
   }, [transport]);
 
@@ -326,6 +328,7 @@ export function AionChatProvider({
       agentId: agent?.id,
       conversationId: conversation.id,
     };
+    retryMetadataRef.current = undefined;
     for (const controller of uploadAbortControllersRef.current.values()) {
       controller.abort();
     }
@@ -447,6 +450,7 @@ export function AionChatProvider({
       };
       const abortController = new AbortController();
       abortRef.current = abortController;
+      retryMetadataRef.current = undefined;
 
       updateConversation((state) =>
         reduceChatConversation(state, {
@@ -548,6 +552,9 @@ export function AionChatProvider({
         }
       } finally {
         if (abortRef.current === abortController) {
+          if (metadata && conversationRef.current.activeRun?.error?.retryable) {
+            retryMetadataRef.current = { requestId, metadata };
+          }
           abortRef.current = undefined;
         }
       }
@@ -603,6 +610,7 @@ export function AionChatProvider({
 
       const createdAt = now();
       const message: ChatMessage = {
+        ...(input?.metadata ? { retryRequiresOriginalInput: true } : {}),
         id: createId(),
         role: "user",
         parts,
@@ -658,7 +666,9 @@ export function AionChatProvider({
       return;
     }
 
-    await execute(turn.id, message, activeRun.attempt + 1);
+    const previous = retryMetadataRef.current;
+    const metadata = previous?.requestId === activeRun.requestId ? previous.metadata : undefined;
+    await execute(turn.id, message, activeRun.attempt + 1, metadata);
   }, [execute]);
 
   const isRunning = conversation.activeRun?.status === "running";

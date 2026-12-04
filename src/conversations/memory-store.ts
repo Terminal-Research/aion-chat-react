@@ -26,13 +26,13 @@ export function createInMemoryAionConversationStore(
     agentId: string,
     snapshot: AionConversationSnapshot,
   ) => {
-    const copy = cloneAionConversationSnapshot(snapshot);
-    if (agentId !== copy.agentId) {
+    if (agentId !== snapshot.agentId) {
       throw new Error("The conversation snapshot belongs to another agent.");
     }
     const agentSnapshots =
       snapshots.get(agentId) ??
       new Map<string, AionConversationSnapshot>();
+    const copy = cloneAionConversationSnapshot(snapshot, agentSnapshots.get(snapshot.contextId));
     agentSnapshots.set(copy.contextId, copy);
     snapshots.set(agentId, agentSnapshots);
   };
@@ -57,6 +57,16 @@ export function createInMemoryAionConversationStore(
     },
     save(agentId, snapshot) {
       saveSnapshot(agentId, snapshot);
+      return Promise.resolve();
+    },
+    confirmDrafts(agentId, contextIds) {
+      const entries = snapshots.get(agentId);
+      if (entries) {
+        for (const id of contextIds) {
+          const current = entries.get(id);
+          if (current?.localDraft) entries.set(id, { ...current, localDraft: undefined });
+        }
+      }
       return Promise.resolve();
     },
     remove(agentId, contextId) {

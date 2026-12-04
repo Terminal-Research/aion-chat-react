@@ -1,4 +1,4 @@
-import { welcomeEvents, mergeWelcomeConversation } from "../welcome";
+import { isWelcomeRequest, welcomeEvents, mergeWelcomeConversation } from "../welcome";
 import type { AionChatTransport } from "../transport";
 import type { ChatError } from "../model";
 import {
@@ -19,6 +19,7 @@ import type { AionNavigationLoadStatus } from "../useAionAgentCatalog";
 import { prependContextTasks, reduceChatConversation } from "../reducer";
 import type {
   AionConversationDirectory,
+  AionRemoteConversation,
   AionRemoteContextSummary,
 } from "./directory";
 import { AionConversationDirectoryError } from "./directory-error";
@@ -118,11 +119,39 @@ function asError(value: unknown): Error {
     : new Error("The remote conversation history could not be loaded.");
 }
 
-function withAgent(
-  conversation: ChatConversationState,
+function restoreCachedConversation(
+  snapshot: AionConversationSnapshot,
   agent: ChatAgent,
 ): ChatConversationState {
-  return { ...conversation, agent };
+  const conversation = { ...snapshot.conversation, agent };
+  if (!snapshot.localDraft) return conversation;
+  const message = conversation.messages.findLast(
+    (item) => item.role === "user" && !isWelcomeRequest(item),
+  );
+  if (!message) return conversation;
+  const turn = conversation.turns.findLast((item) => item.userMessageId === message.id);
+  const requestId = turn?.requestIds.at(-1);
+  if (turn?.status !== "failed" || !turn.error || !requestId) return conversation;
+  // The snapshot omits the live run. Its failed turn still identifies the original send.
+  const error = turn.error.retryable && message.retryRequiresOriginalInput
+    ? {
+        ...turn.error,
+        retryable: false,
+        message: `${turn.error.message} Send a new message with the original attachments or data.`,
+      }
+    : turn.error;
+  return {
+    ...conversation,
+    activeRun: {
+      turnId: turn.id,
+      requestId,
+      attempt: turn.requestIds.length,
+      status: "failed",
+      startedAt: turn.createdAt,
+      completedAt: turn.updatedAt,
+      error,
+    },
+  };
 }
 
 function emptyConversation(
@@ -183,6 +212,7 @@ function mergeRemoteSummaries(
     ...optimistic,
     ...remoteContexts.map((remote) => ({
       ...(cachedById.get(remote.contextId) ?? remoteSummary(agent, remote)),
+      localDraft: undefined,
       updatedAt: remote.lastActivityAt,
       generatedTitle: remote.title ?? null,
       generatedSummary: remote.summary ?? null,
@@ -201,23 +231,6 @@ function replaceSummary(
       (candidate) => candidate.contextId !== summary.contextId,
     ),
   ]);
-}
-
-function acknowledgeRemoteContexts(
-  optimisticByAgent: Map<string, Set<ContextId>>,
-  agentId: string,
-  contexts: readonly AionRemoteContextSummary[],
-): void {
-  const optimistic = optimisticByAgent.get(agentId);
-  if (!optimistic) {
-    return;
-  }
-  for (const context of contexts) {
-    optimistic.delete(context.contextId);
-  }
-  if (optimistic.size === 0) {
-    optimisticByAgent.delete(agentId);
-  }
 }
 
 /** Coordinates local summaries, selection, and safe snapshot persistence. */
@@ -293,8 +306,74 @@ export function useAionConversations({
     return result;
   }, []);
 
+  const readRemoteConversation = useCallback(async (
+    source: AionConversationDirectory,
+    agent: ChatAgent,
+    contextId: ContextId,
+    signal: AbortSignal,
+  ): Promise<{ remote?: AionRemoteConversation; snapshot: AionConversationSnapshot; cacheError?: Error }> => {
+    let remote: AionRemoteConversation;
+    try {
+      remote = await source.load(agent, contextId, { signal });
+    } catch (error) {
+      if (signal.aborted || !(error instanceof AionConversationDirectoryError) || error.code !== "context_not_found") {
+        throw error;
+      }
+      // A concurrent directory page may already have confirmed this context.
+      await mutationQueueRef.current;
+      const snapshot = await store.load(agent.id, contextId);
+      if (!snapshot?.localDraft || stateRef.current.remoteContexts.some((item) => item.contextId === contextId)) {
+        throw error;
+      }
+      return { snapshot };
+    }
+    const snapshot = createAionConversationSnapshot(remote.conversation, { updatedAt: remote.lastActivityAt });
+    if (!signal.aborted) {
+      optimisticContextsRef.current.get(agent.id)?.delete(contextId);
+      try {
+        await enqueueMutation(async () => {
+          if (!isContextBlocked(agent.id, contextId)) await store.save(agent.id, snapshot);
+        });
+      } catch {
+        return { remote, snapshot, cacheError: conversationError() };
+      }
+    }
+    return { remote, snapshot };
+  }, [enqueueMutation, isContextBlocked, store]);
+
+  const acknowledgeListedDrafts = useCallback((
+    agentId: string,
+    contexts: readonly AionRemoteContextSummary[],
+    cached?: readonly AionConversationSummary[],
+  ) => {
+    if (!contexts.length) return;
+    const listed = new Set(contexts.map((context) => context.contextId));
+    const optimistic = optimisticContextsRef.current.get(agentId);
+    const drafts = new Set<ContextId>();
+    for (const id of listed) {
+      if (optimistic?.delete(id)) drafts.add(id);
+    }
+    void enqueueMutation(async () => {
+      if (store.confirmDrafts) return store.confirmDrafts(agentId, listed);
+      for (const summary of cached ?? await store.list(agentId)) {
+        if (summary.localDraft && listed.has(summary.contextId)) drafts.add(summary.contextId);
+      }
+      for (const id of drafts) {
+        const latest = await store.load(agentId, id);
+        if (latest?.localDraft && !isContextBlocked(agentId, id)) {
+          await store.save(agentId, { ...latest, localDraft: undefined });
+        }
+      }
+    }).catch(() => {
+      if (mountedRef.current && removalScopeRef.current === removalScope && stateRef.current.agentId === agentId) {
+        updateState((current) => ({ ...current, error: conversationError() }));
+      }
+    });
+  }, [enqueueMutation, isContextBlocked, removalScope, store, updateState]);
+
   useEffect(() => {
     removalScopeRef.current = removalScope;
+    optimisticContextsRef.current.clear();
     const next = new Map<string, ConversationRemoval>();
     removalsRef.current = next;
     setRemovals(next);
@@ -354,29 +433,16 @@ export function useAionConversations({
         if (directory) {
           try {
             if (fixedContextId) {
-              const remote = await directory.load(
-                agent,
-                fixedContextId,
-                { signal: abortController.signal },
+              const { remote, snapshot, cacheError } = await readRemoteConversation(
+                directory, agent, fixedContextId, abortController.signal,
               );
-              conversation = remote.conversation;
               if (
                 abortController.signal.aborted ||
                 isContextBlocked(agent.id, fixedContextId)
               ) return;
-              try {
-                const snapshot = createAionConversationSnapshot(conversation, {
-                  updatedAt: remote.lastActivityAt,
-                });
-                await enqueueMutation(async () => {
-                  if (!isContextBlocked(agent.id, fixedContextId)) {
-                    await store.save(agent.id, snapshot);
-                  }
-                });
-              } catch {
-                directoryError = conversationError();
-              }
-              summaries = [];
+              conversation = remote?.conversation ?? restoreCachedConversation(snapshot, agent);
+              summaries = snapshot.localDraft ? [summarizeAionConversation(snapshot)] : [];
+              directoryError = cacheError;
             } else {
               const page = await directory.list(agent, {
                 offset: 0,
@@ -384,7 +450,7 @@ export function useAionConversations({
                 signal: abortController.signal,
               });
               if (abortController.signal.aborted || !mountedRef.current) return;
-              acknowledgeRemoteContexts(optimisticContextsRef.current, agent.id, page.contexts);
+              acknowledgeListedDrafts(agent.id, page.contexts, cached);
               // GetContexts owns the sidebar. GetContext owns the selection and its loading state.
               updateState(current => ({
                 ...current,
@@ -420,7 +486,7 @@ export function useAionConversations({
           summaries = sortSummaries(cached);
           conversation = fixedContextId
             ? snapshot
-              ? withAgent(snapshot.conversation, agent)
+              ? restoreCachedConversation(snapshot, agent)
               : emptyConversation(agent, fixedContextId)
             : undefined;
         }
@@ -452,15 +518,16 @@ export function useAionConversations({
       });
     return () => abortController.abort();
   }, [
+    acknowledgeListedDrafts,
     agent,
     directory,
     directoryPageSize,
     fixedContextId,
+    readRemoteConversation,
     reloadToken,
     store,
     updateState,
     isContextBlocked,
-    enqueueMutation,
   ]);
 
   useEffect(() => {
@@ -508,7 +575,9 @@ export function useAionConversations({
         );
         const snapshot = createAionConversationSnapshot(merged, {
           updatedAt: now(),
+          localDraft: optimisticContextsRef.current.get(selectedAgent.id)?.has(contextId),
         });
+        if (!snapshot.localDraft) optimisticContextsRef.current.get(selectedAgent.id)?.delete(contextId);
         updateState((state) => ({
           ...state,
           ...(state.agentId === selectedAgent.id ? {
@@ -522,7 +591,11 @@ export function useAionConversations({
           const cached = await store.load(selectedAgent.id, contextId);
           await store.save(selectedAgent.id, createAionConversationSnapshot(
             mergeWelcomeConversation(cached?.conversation ?? initial, received),
-            { createdAt: cached?.createdAt, updatedAt: now() },
+            {
+              createdAt: cached?.createdAt,
+              updatedAt: now(),
+              localDraft: snapshot.localDraft && (!cached || cached.localDraft),
+            },
           ));
         }).catch(() => onError?.({
           code: "conversation_save_failed", message: "The welcome could not be saved.", retryable: false,
@@ -612,40 +685,16 @@ export function useAionConversations({
         const optimistic = optimisticContextsRef.current
           .get(agent.id)
           ?.has(contextId);
-        const listedRemotely = stateRef.current.remoteContexts
-          .some((context) => context.contextId === contextId);
-        let draft: AionConversationSnapshot | null = null;
-        const remote = directory && (!optimistic || listedRemotely)
-          ? await directory.load(agent, contextId, { signal: abortController.signal }).catch(async (error: unknown) => {
-              if (listedRemotely || !(error instanceof AionConversationDirectoryError) ||
-                error.code !== "context_not_found" || abortController.signal.aborted) throw error;
-              draft = await store.load(agent.id, contextId);
-              if (!draft?.localDraft) throw error;
-            })
-          : undefined;
-        const snapshot = remote
-          ? createAionConversationSnapshot(remote.conversation, {
-              updatedAt: remote.lastActivityAt,
-            })
-          : draft ?? await store.load(agent.id, contextId);
-        if (
-          abortController.signal.aborted ||
-          isContextBlocked(agent.id, contextId)
-        ) return;
+        const listedRemotely = stateRef.current.remoteContexts.some((context) => context.contextId === contextId);
+        let snapshot = !directory || (optimistic && !listedRemotely)
+          ? await store.load(agent.id, contextId) : null;
+        let remote: AionRemoteConversation | undefined;
         let cacheError: Error | undefined;
-        if (remote && snapshot) {
-          try {
-            await enqueueMutation(async () => {
-              if (!isContextBlocked(agent.id, contextId)) {
-                await store.save(agent.id, snapshot);
-              }
-            });
-          } catch {
-            cacheError = conversationError();
-          }
+        if (directory && (!snapshot?.localDraft || snapshot.conversation.turns.length > 0)) {
+          ({ remote, snapshot, cacheError } = await readRemoteConversation(directory, agent, contextId, abortController.signal));
         }
         if (
-          !mountedRef.current ||
+          abortController.signal.aborted || !mountedRef.current ||
           loadGenerationRef.current !== generation ||
           isContextBlocked(agent.id, contextId)
         ) {
@@ -680,8 +729,8 @@ export function useAionConversations({
             : current.summaries,
           selectedContextId: contextId,
           conversation: remote
-            ? withAgent(remote.conversation, agent)
-            : withAgent(snapshot.conversation, agent),
+            ? { ...remote.conversation, agent }
+            : restoreCachedConversation(snapshot, agent),
           status: cacheError ? "error" : "ready",
           error: cacheError,
         }));
@@ -701,7 +750,7 @@ export function useAionConversations({
         }
       }
     },
-    [agent, directory, enqueueMutation, isContextBlocked, store, updateState],
+    [agent, directory, isContextBlocked, readRemoteConversation, store, updateState],
   );
 
   const olderRequest = useRef<AbortController | undefined>(undefined);
@@ -767,7 +816,9 @@ export function useAionConversations({
       const summary = summarizeAionConversation(snapshot);
       const runKey = `${agent.id}\u0000${snapshot.contextId}`;
       const running = conversation.activeRun?.status === "running";
-      const persist = !running || !activeRunContextsRef.current.has(runKey);
+      const justConfirmed = existing?.localDraft && !snapshot.localDraft;
+      if (justConfirmed) optimisticContextsRef.current.get(agent.id)?.delete(snapshot.contextId);
+      const persist = justConfirmed || !running || !activeRunContextsRef.current.has(runKey);
       if (running) {
         activeRunContextsRef.current.add(runKey);
       } else {
@@ -836,11 +887,7 @@ export function useAionConversations({
       ) {
         return;
       }
-      acknowledgeRemoteContexts(
-        optimisticContextsRef.current,
-        agent.id,
-        page.contexts,
-      );
+      acknowledgeListedDrafts(agent.id, page.contexts, cached);
       updateState((value) => {
         const remoteContexts = [
           ...value.remoteContexts,
@@ -881,7 +928,7 @@ export function useAionConversations({
         }));
       }
     }
-  }, [agent, directory, directoryPageSize, store, updateState]);
+  }, [acknowledgeListedDrafts, agent, directory, directoryPageSize, store, updateState]);
 
   const loadMoreConversations = useCallback(async () => {
     // Refresh waits for the whole operation, including the cache/state update.
@@ -1091,6 +1138,8 @@ export function useAionConversations({
         stateRef.current.agentId !== agent.id
       )
         return;
+      const previouslyListed = new Set(stateRef.current.remoteContexts.map((context) => context.contextId));
+      acknowledgeListedDrafts(agent.id, remoteContexts.filter((context) => !previouslyListed.has(context.contextId)));
       updateState((current) => {
         return {
           ...current,
@@ -1108,7 +1157,7 @@ export function useAionConversations({
     } catch {
       // Metadata refresh failure must not interrupt a selected/running conversation.
     }
-  }, [agent, directory, directoryPageSize, fixedContextId, updateState]);
+  }, [acknowledgeListedDrafts, agent, directory, directoryPageSize, fixedContextId, updateState]);
 
   const selectedRemoval = state.agentId && state.selectedContextId
     ? removals.get(conversationKey(state.agentId, state.selectedContextId))

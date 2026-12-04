@@ -18,6 +18,30 @@ async function expectBottom(transcript: Locator) {
   )).toBeLessThanOrEqual(2);
 }
 
+test("restores a failed first message at its thread URL and retries on click", async ({ page }) => {
+  await page.goto("/tests/browser/fixture/index.html?reply-space&restore-draft");
+  await page.getByRole("button", { name: "New thread" }).click();
+  await page.getByRole("textbox", { name: "Chat message" }).fill("Keep this question");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const reply = (step: { text?: string; finish?: string }) =>
+    page.evaluate((detail) => window.dispatchEvent(new CustomEvent("chat-reply", { detail })), step);
+  await reply({ finish: "failed" });
+  await expect(page.getByRole("alert")).toContainText("The fixture reply failed.");
+  const savedUrl = page.url();
+  expect(new URL(savedUrl).searchParams.get("thread")).toBeTruthy();
+  await page.goto("about:blank");
+  await page.goto(savedUrl);
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole("log").getByText("Keep this question")).toBeVisible();
+  await expect(page).toHaveURL(savedUrl);
+  await retry.click();
+  await reply({ text: "Received on retry" });
+  await reply({ finish: "completed" });
+  await expect(page.getByRole("log").getByText("Received on retry")).toBeVisible();
+  await expect(page.getByRole("log").getByText("Keep this question")).toHaveCount(1);
+});
+
 test("opens restored threads at the bottom through layout changes without overriding manual scrolling", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

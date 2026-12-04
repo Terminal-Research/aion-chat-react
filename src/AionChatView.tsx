@@ -48,7 +48,7 @@ type ComposerOwnedProps =
 /** Typed replacement components accepted by the inline chat view. */
 export interface AionChatViewSlots extends AionChatTranscriptSlots {
   readonly composer?: AionSlotValue<AionChatComposerProps, ComposerOwnedProps>;
-  readonly error?: AionSlotValue<AionChatErrorProps, "error">;
+  readonly error?: AionSlotValue<AionChatErrorProps, "error" | "onRetry">;
   readonly responseActivity?: AionSlotValue<
     AionResponseActivityProps,
     "conversation"
@@ -184,7 +184,11 @@ export function AionChatView({
         conversation={state.conversation}
       />
       {error && (
-        <ErrorComponent {...slots.error?.props} error={error} />
+        <ErrorComponent
+          {...slots.error?.props}
+          error={error}
+          onRetry={meta.canRetry ? () => void actions.retry() : undefined}
+        />
       )}
       <Composer
         {...slots.composer?.props}

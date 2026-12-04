@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import {
   AionChatTheme,
   AionChatWorkspace,
+  AionConversationDirectoryError,
   type AionAgentCatalog,
   type AionAgentProfileSource,
   type AionLinkPreviewSource,
@@ -23,6 +24,7 @@ import { replyTransport } from "./reply-transport";
 import { restoredThread, transcriptTransport } from "./transcript";
 
 const fixtureOptions = new URLSearchParams(location.search);
+const restoreDraft = fixtureOptions.has("restore-draft");
 
 const AVAILABLE_AGENT: ChatAgent = {
   id: "available-agent",
@@ -189,6 +191,7 @@ const directory: AionConversationDirectory = {
       });
     }
     const index = contextIdsFor(agent).indexOf(contextId);
+    if (restoreDraft && index < 0) throw new AionConversationDirectoryError("context_not_found", "Missing thread", false);
     return Promise.resolve({
       conversation: conversation(agent, contextId),
       lastActivityAt: activityAt(Math.max(index, 0)),
@@ -260,6 +263,14 @@ createRoot(document.getElementById("root")!).render(
       <AionChatTheme className="browser-fixture__theme">
         <AionChatWorkspace
           catalog={catalog}
+          fixedAgent={restoreDraft ? AVAILABLE_AGENT : undefined}
+          selectedContextId={restoreDraft ? fixtureOptions.get("thread") : undefined}
+          onContextChange={restoreDraft ? (id) => {
+            const url = new URL(location.href);
+            if (id) url.searchParams.set("thread", id);
+            else url.searchParams.delete("thread");
+            history.replaceState(null, "", url);
+          } : undefined}
           agentProfileSource={profileSource}
           linkPreviewSource={fixtureOptions.has("link-previews") ? previewSource : undefined}
           conversationDirectory={directory}

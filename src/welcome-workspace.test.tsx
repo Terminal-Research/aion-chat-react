@@ -1,14 +1,63 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { AionChatWorkspace } from "./AionChatWorkspace";
 import { createInMemoryAionConversationStore } from "./conversations/memory-store";
 import { normalizeAionRemoteConversation } from "./conversations/directory";
 import type { AionConversationDirectory } from "./conversations/directory";
+import { AionConversationDirectoryError } from "./conversations/directory-error";
+import type { AionChatTransport } from "./transport";
 import { createAionChatGraphQLTransport } from "./graphql/chat-transport";
 import type { AionChatGraphQLVariables } from "./graphql/types";
 import { WELCOME_MESSAGE_EXTENSION_URI } from "./welcome";
 
 afterEach(cleanup);
+
+it.each([false, true])("a failed welcome preserves the local thread and only a user send can be retried (user send=%s)", async (send) => {
+  const agent = { id: "agent", title: "Welcome agent", availability: "available" as const };
+  const store = createInMemoryAionConversationStore();
+  let finishWelcome!: () => void;
+  const welcome = new Promise<void>((resolve) => { finishWelcome = resolve; });
+  const transport: AionChatTransport = {
+    getAgentCapabilities: () => Promise.resolve({ extensions: [{ uri: WELCOME_MESSAGE_EXTENSION_URI }] }),
+    async *stream(request) {
+      if (request.operation === "SendMessage") await welcome;
+      yield { type: "run.failed", requestId: request.requestId, eventId: request.requestId,
+        occurredAt: request.message.createdAt, error: { code: "offline", message: "Offline", retryable: true } };
+    },
+  };
+  const directory: AionConversationDirectory = {
+    list: () => Promise.resolve({ contexts: [] }),
+    load: () => Promise.reject(new AionConversationDirectoryError("context_not_found", "Missing", false)),
+  };
+  const onContextChange = vi.fn();
+  const props = { fixedAgent: agent, transport, conversationStore: store, conversationDirectory: directory, onContextChange };
+  const first = render(<AionChatWorkspace {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
+  const contextId = onContextChange.mock.calls.at(-1)?.[0] as string;
+  await waitFor(async () => {
+    expect((await store.load(agent.id, contextId))?.conversation.turns[0]?.status).toBe("running");
+  });
+  if (send) {
+    fireEvent.change(screen.getByRole("textbox", { name: "Chat message" }), { target: { value: "First question" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Offline");
+  }
+  await act(async () => { finishWelcome(); await welcome; });
+  await waitFor(async () => {
+    const snapshot = await store.load(agent.id, contextId);
+    expect(snapshot?.localDraft).toBe(true);
+    expect(snapshot?.conversation.turns[0]?.status).toBe("failed");
+  });
+  first.unmount();
+  render(<AionChatWorkspace {...props} selectedContextId={contextId} />);
+  const log = await screen.findByRole("log");
+  if (send) {
+    expect(within(log).getByText("First question")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  } else {
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  }
+});
 
 it.each([
   { restoreArtifacts: false, artifactId: "aion:stream-delta", sourceLinked: true },

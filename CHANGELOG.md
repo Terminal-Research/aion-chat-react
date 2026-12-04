@@ -5,6 +5,9 @@ All notable changes to this package are documented here. The project follows
 
 ## Unreleased
 
+- Restore an unconfirmed thread after a failed first send and offer manual
+  retry when the cached message contains the original inputs.
+
 - Render response stream deltas inside the assistant response bubble and merge
   matching durable responses even when a stream has no final chunk marker.
 

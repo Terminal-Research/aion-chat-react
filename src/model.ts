@@ -61,6 +61,8 @@ export type ChatPart = ChatTextPart | ChatFilePart | ChatDataPart;
 
 /** One normalized message in a conversation transcript. */
 export interface ChatMessage {
+  /** The persisted message omits inputs required to replay this send. */
+  readonly retryRequiresOriginalInput?: true;
   readonly extensions?: readonly string[];
   /** True for accumulated message deltas; complete message snapshots omit it. */
   readonly streaming?: boolean;

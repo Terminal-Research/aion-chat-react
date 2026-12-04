@@ -85,6 +85,21 @@ function conversation(
 }
 
 describe("Aion conversation snapshots", () => {
+  it("retains a new thread until an incoming event identifies that context", () => {
+    const local = conversation();
+    const assistant = {
+      id: "reply", role: "assistant" as const, parts: [{ type: "text" as const, text: "Hello" }],
+      createdAt: "2026-09-03T12:00:00.000Z",
+    };
+    for (const contextId of [undefined, "other", local.contextId]) {
+      const snapshot = createAionConversationSnapshot({
+        ...local, messages: [...local.messages, { ...assistant, contextId }],
+      }, { localDraft: true });
+      expect(snapshot.localDraft).toBe(contextId === local.contextId ? undefined : true);
+      expect(parseAionConversationSnapshot(snapshot)?.localDraft).toBe(snapshot.localDraft);
+    }
+  });
+
   it("preserves conversation meaning without transient or secret data", () => {
     const snapshot = createAionConversationSnapshot(conversation(), {
       updatedAt: "2026-09-03T12:00:02.000Z",

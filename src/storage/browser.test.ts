@@ -56,6 +56,21 @@ function snapshot(contextId: string) {
 }
 
 describe("createBrowserAionConversationStore", () => {
+  it("confirms the latest stored draft across handles without reviving a removed entry", async () => {
+    const options = { scopeKey: "drafts", storage: new MemoryStorage() };
+    const first = createBrowserAionConversationStore(options);
+    const second = createBrowserAionConversationStore(options);
+    const draft = { ...snapshot("local"), localDraft: true } as const;
+    await first.save(draft.agentId, draft);
+    await second.save(draft.agentId, { ...draft, title: "Newer local title" });
+    await first.confirmDrafts!(draft.agentId, new Set(["local", "removed"]));
+    expect(await second.load(draft.agentId, "local")).toMatchObject({ title: "Newer local title" });
+    expect((await second.load(draft.agentId, "local"))?.localDraft).toBeUndefined();
+    expect(await second.load(draft.agentId, "removed")).toBeNull();
+    await second.save(draft.agentId, draft);
+    expect((await first.load(draft.agentId, "local"))?.localDraft).toBeUndefined();
+  });
+
   it("does not read storage until an operation uses it", async () => {
     const storage = new MemoryStorage();
     const store = createBrowserAionConversationStore({
