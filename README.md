@@ -403,8 +403,12 @@ import {
 The catalog lists caller-visible distributions for its configured chat
 network. The optional conversation directory remotely pages A2A context
 summaries and their latest activity with `GetContexts`, then hydrates only a
-selected context with `GetContext`. Chat requests artifacts, displays complete tasks in creation order, and lets the user load older task pages. History and live updates use the same public task ID. The separate store is a safe local cache;
-use the in-memory implementation by default or import the browser store from
+selected context with `GetContext`. Chat requests each task's history and
+artifacts. When a thread reopens, the transcript displays the messages from
+each task in their recorded order, with tasks ordered by creation time.
+Users can load older task pages. History and live updates use the same public
+task ID. The local store caches conversations. Use the in-memory implementation
+by default or import the browser store from
 `@terminal-research/aion-chat-react/storage/browser` with an opaque,
 user-scoped key. Never use a bearer token as that key.
 

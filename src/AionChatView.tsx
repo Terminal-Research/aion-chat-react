@@ -11,9 +11,7 @@ import {
   AionChatComposer,
   type AionChatComposerProps,
 } from "./AionChatComposer";
-import { AionChatError, AionChatTaskActivity, type AionChatErrorProps } from "./AionChatActivity";
-import { AionChatArtifact } from "./AionChatArtifact";
-import { AionChatParts } from "./AionChatMessage";
+import { AionChatError, type AionChatErrorProps } from "./AionChatActivity";
 import {
   AionResponseActivity,
   type AionResponseActivityProps,
@@ -83,11 +81,6 @@ export function AionChatView({
     slots.responseActivity?.component ?? AionResponseActivity;
   const activeTurn = state.conversation.turns.find(
     (turn) => turn.id === state.conversation.activeRun?.turnId,
-  );
-  const Artifact = slots.artifact?.component ?? AionChatArtifact;
-  const TaskActivity = slots.taskActivity?.component ?? AionChatTaskActivity;
-  const details = state.conversation.transcript.filter((entry) =>
-    entry.source === "context" && entry.type !== "message",
   );
   const error = state.conversation.activeRun?.error;
   const composerStatus = meta.isRunning
@@ -186,24 +179,6 @@ export function AionChatView({
         agentTitle={state.agent?.title}
         slots={slots}
       />
-      {details.length > 0 && (
-        <details className="aion-chat__context-details">
-          <summary>Task details</summary>
-          {details.map((entry) => {
-            if (entry.type === "artifact") {
-              const artifact = state.conversation.artifacts[entry.id];
-              return artifact && <Artifact key={`artifact:${entry.id}`} {...slots.artifact?.props}
-                artifact={artifact} markdownComponent={slots.markdown} dataRenderers={slots.dataRenderers} />;
-            }
-            const task = state.conversation.tasks[entry.id];
-            return task && <div key={`task:${entry.id}`}>
-              <TaskActivity {...slots.taskActivity?.props} task={task} />
-              {task.status.message && <AionChatParts parts={task.status.message.parts}
-                textComponent={slots.markdown} dataRenderers={slots.dataRenderers} />}
-            </div>;
-          })}
-        </details>
-      )}
       <ResponseActivityComponent
         {...slots.responseActivity?.props}
         conversation={state.conversation}

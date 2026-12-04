@@ -9,10 +9,9 @@ test("reopens a working task, reconciles its live answer, then restores the reco
   const messages = log.locator(".aion-chat__message-content");
   const original = ["Initial question", "First recorded answer", "Pending question"];
   await expect(messages).toHaveText(original);
-  await page.getByText("Task details", { exact: true }).click();
-  await expect(page.getByText("Partial stored stream", { exact: true })).toBeVisible();
-  await expect(page.getByText("Task status text", { exact: true })).toBeVisible();
-  await page.getByText("Task details", { exact: true }).click();
+  await expect(page.getByText("Task details", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Partial stored stream", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Task status text", { exact: true })).toHaveCount(0);
 
   await page.getByRole("textbox", { name: "Chat message" }).fill("Continue the review");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -24,9 +23,7 @@ test("reopens a working task, reconciles its live answer, then restores the reco
   await expect(log.getByText("Continue the review")).toHaveCount(0);
   await page.getByRole("button", { name: /Initial question/ }).first().click();
   await expect(messages).toHaveText([...original, "Continue the review", "Final recorded answer"]);
-  await expect(log.getByText("Final live delivery")).toHaveCount(0);
-  await page.getByText("Task details", { exact: true }).click();
-  await expect(page.getByText("Final live delivery", { exact: true })).toBeVisible();
+  await expect(page.getByText("Final live delivery", { exact: true })).toHaveCount(0);
 });
 
 test("prepends an older task and displays its final stream once without losing the newer task", async ({ page }) => {
@@ -39,5 +36,6 @@ test("prepends an older task and displays its final stream once without losing t
   await expect(messages).toHaveText([
     "Archived question", "Recovered reply", "Initial question", "First recorded answer", "Pending question",
   ]);
+  await expect(page.getByText("Recovered reply", { exact: true })).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Load older messages" })).toHaveCount(0);
 });

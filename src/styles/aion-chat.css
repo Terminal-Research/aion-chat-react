@@ -576,20 +576,6 @@
   box-shadow: var(--aion-chat-shadow);
 }
 
-.aion-chat__context-details {
-  position: relative;
-  flex: 0 1 auto;
-  max-height: 35%;
-  overflow: auto;
-  padding: var(--aion-chat-space-2) var(--aion-chat-space-4);
-  background: var(--aion-chat-color-background);
-  border-top: 1px solid var(--aion-chat-color-border);
-}
-
-.aion-chat__context-details > summary {
-  cursor: pointer;
-}
-
 .aion-chat__transcript-frame {
   position: relative;
   flex: 1 1 auto;
