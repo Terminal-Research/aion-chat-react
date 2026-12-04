@@ -244,6 +244,30 @@ describe("server-confirmed conversation deletion", () => {
     expect(f.result.current.summaries).toHaveLength(0);
   });
 
+  it("gets a fresh first-page cursor when deletion completes during a retry", async () => {
+    const f = fixture();
+    await waitFor(() => expect(f.result.current.status).toBe("ready"));
+    const stale = deferred<Awaited<ReturnType<AionConversationDirectory["list"]>>>();
+    const row = (contextId: string) => ({ contextId, lastActivityAt: ACTIVITY });
+    f.list.mockRejectedValueOnce(new Error("List unavailable")).mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ contexts: [row("next")], nextOffset: 1 })
+      .mockResolvedValueOnce({ contexts: [row("last")] });
+    act(() => f.result.current.reload());
+    await waitFor(() => expect(f.result.current.error?.message).toBe("List unavailable"));
+    act(() => f.result.current.retry());
+    await waitFor(() => expect(f.list).toHaveBeenCalledTimes(3));
+    f.deletion.resolve();
+    await act(() => f.result.current.removeConversation(CONTEXT));
+    await waitFor(() => expect(f.result.current.summaries.map((item) => item.contextId)).toEqual(["next"]));
+    await act(async () => {
+      stale.resolve({ contexts: [row(CONTEXT), row("next")], nextOffset: 2 });
+      await stale.promise;
+    });
+    await act(() => f.result.current.loadMoreConversations());
+    expect(f.list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 0, 0, 0, 1]);
+    expect(f.result.current.summaries.map((item) => item.contextId)).toEqual(["next", "last"]);
+  });
+
   it("does not clear another agent's selected context when deletion finishes", async () => {
     const f = fixture();
     await waitFor(() => expect(f.result.current.status).toBe("ready"));

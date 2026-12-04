@@ -75,6 +75,45 @@ function conversationWithMessage(
 afterEach(cleanup);
 
 describe("AionChatWorkspace", () => {
+  it.each(["list first", "thread first"])("retries the initial list without reopening the saved thread (%s)", async (order) => {
+    const agent: ChatAgent = { id: "agent", title: "Chat agent", availability: "available" };
+    const lastActivityAt = "2026-12-04T12:00:00Z";
+    let failList!: (reason: Error) => void;
+    const firstPage = new Promise<never>((_, reject) => { failList = reject; });
+    let finishThread!: () => void;
+    const thread = new Promise<void>((resolve) => { finishThread = resolve; });
+    const list = vi.fn<AionConversationDirectory["list"]>().mockReturnValueOnce(firstPage)
+      .mockResolvedValueOnce({ contexts: [{ contextId: "other", title: "Other thread", lastActivityAt }], nextOffset: 1 });
+    const load = vi.fn<AionConversationDirectory["load"]>(async () => {
+      await thread;
+      return { conversation: conversationWithMessage("saved", agent, "Saved transcript"), title: "Saved thread", lastActivityAt };
+    });
+    const onContextChange = vi.fn();
+    render(<AionChatWorkspace fixedAgent={agent} selectedContextId="saved" onContextChange={onContextChange}
+      conversationDirectory={{ list, load }} transport={new FakeAionChatTransport(() => [])} />);
+    await waitFor(() => { expect(list).toHaveBeenCalledOnce(); expect(load).toHaveBeenCalledOnce(); });
+
+    const rejectList = async () => {
+      failList(new AionConversationDirectoryError("directory_failed", "Could not load threads", true));
+      await firstPage.catch(() => undefined);
+    };
+    const openThread = async () => { finishThread(); await thread; };
+    await act(order === "list first" ? rejectList : openThread);
+    await act(order === "list first" ? openThread : rejectList);
+
+    const transcript = within(screen.getByRole("log")).getByText("Saved transcript");
+    const retry = within(screen.getByRole("alert")).getByRole("button", { name: "Try again" });
+    fireEvent.click(retry);
+    await screen.findByRole("button", { name: /^Other thread/u });
+    expect(within(screen.getByRole("log")).getByText("Saved transcript")).toBe(transcript);
+    expect(screen.getByRole("button", { name: /^Saved thread/u }).getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 0]);
+    expect(load).toHaveBeenCalledOnce();
+    expect(onContextChange).not.toHaveBeenCalled();
+  });
+
   it.each(["page first", "thread first"])("keeps the selected thread and retries the failed sidebar page (%s)", async (order) => {
     const agent: ChatAgent = { id: "agent", title: "Chat agent", availability: "available" };
     const lastActivityAt = "2026-12-04T12:00:00Z";

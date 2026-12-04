@@ -72,7 +72,7 @@ export interface UseAionConversationsResult {
   readonly canRemoveConversation: boolean;
   readonly clearSelection: () => void;
   readonly reload: () => void;
-  /** Retries the displayed navigation error, resuming a failed page at its cursor. */
+  /** Retries the displayed navigation error. List failures retry only the failed page, including the first. */
   readonly retry: () => void;
   /**
    * Refresh metadata after pending pagination, preserving selection and chat.
@@ -92,8 +92,8 @@ interface ConversationHookState {
   readonly error?: Error;
   /** Set only when the selected thread's own lookup confirms it is unavailable. */
   readonly unavailableContextId?: ContextId;
-  /** A page at this offset is pending until it succeeds or records an error. */
-  readonly pagination?: { readonly offset: number; readonly error?: Error };
+  /** A null cursor loads the first page. A numeric cursor appends to the list. */
+  readonly pagination?: { readonly offset: number | null; readonly error?: Error };
   readonly remoteContexts: readonly AionRemoteContextSummary[];
   readonly nextRemoteOffset?: number;
 }
@@ -380,6 +380,67 @@ export function useAionConversations({
     });
   }, [enqueueMutation, isContextBlocked, removalScope, store, updateState]);
 
+  const loadPage = useCallback(async (offset: number | null) => {
+    if (!agent || !directory || !mountedRef.current ||
+      stateRef.current.agentId !== agent.id || removalScopeRef.current !== removalScope) return;
+    pageAbortRef.current?.abort();
+    metadataAbortRef.current?.abort();
+    const controller = new AbortController();
+    pageAbortRef.current = controller;
+    const pendingPage = { offset };
+    updateState((current) => ({ ...current, pagination: pendingPage }));
+    const isCurrentPage = () => !controller.signal.aborted && stateRef.current.pagination === pendingPage;
+
+    let initialCache: readonly AionConversationSummary[] | undefined;
+    try {
+      if (offset === null) {
+        // Keep optimistic drafts available even if the initial directory read fails.
+        await mutationQueueRef.current;
+        if (!isCurrentPage()) return;
+        initialCache = await store.list(agent.id);
+        if (!isCurrentPage()) return;
+      }
+      const page = await directory.list(agent, {
+        offset: offset ?? 0, limit: directoryPageSize, signal: controller.signal,
+      });
+      const cached = initialCache ?? await store.list(agent.id);
+      if (!isCurrentPage()) return;
+      acknowledgeListedDrafts(agent.id, page.contexts, cached);
+      updateState((current) => {
+        const remoteContexts = offset === null ? page.contexts : [
+          ...current.remoteContexts,
+          ...page.contexts.filter((item) => !current.remoteContexts.some((row) => row.contextId === item.contextId)),
+        ];
+        return {
+          ...current, remoteContexts, nextRemoteOffset: page.nextOffset, pagination: undefined,
+          summaries: mergeRemoteSummaries(
+            agent, remoteContexts, [...cached, ...current.summaries],
+            optimisticContextsRef.current.get(agent.id) ?? new Set(), current.conversation?.contextId,
+          ),
+        };
+      });
+      return (offset ?? 0) + page.contexts.length;
+    } catch (error) {
+      if (!isCurrentPage()) return;
+      const optimistic = optimisticContextsRef.current.get(agent.id);
+      updateState((current) => {
+        const drafts = initialCache?.filter(({ contextId }) => optimistic?.has(contextId) &&
+          !current.summaries.some((row) => row.contextId === contextId));
+        return {
+          ...current, pagination: { offset, error: asError(error) },
+          summaries: drafts?.length ? [...sortSummaries(drafts), ...current.summaries] : current.summaries,
+        };
+      });
+    }
+  }, [acknowledgeListedDrafts, agent, directory, directoryPageSize, removalScope, store, updateState]);
+
+  const requestPage = useCallback((offset: number | null) => {
+    // A live refresh waits for a user-requested page to finish updating the list.
+    const request = loadPage(offset);
+    pageRequestRef.current = request;
+    return request;
+  }, [loadPage]);
+
   useEffect(() => {
     removalScopeRef.current = removalScope;
     optimisticContextsRef.current.clear();
@@ -425,12 +486,17 @@ export function useAionConversations({
       }));
       return () => abortController.abort();
     }
+    const hasDirectoryList = directory && !fixedContextId;
     updateState(() => ({
       agentId: agent.id,
       summaries: [],
       remoteContexts: [],
-      status: "loading",
+      status: hasDirectoryList ? "ready" : "loading",
     }));
+    if (hasDirectoryList) {
+      void loadPage(null);
+      return () => pageAbortRef.current?.abort();
+    }
     void mutationQueueRef.current
       .catch(() => undefined)
       .then(async () => {
@@ -439,57 +505,19 @@ export function useAionConversations({
         let conversation: ChatConversationState | undefined;
         let directoryError: Error | undefined;
 
-        if (directory) {
+        if (directory && fixedContextId) {
           try {
-            if (fixedContextId) {
-              const read = await readRemoteConversation(
-                directory, agent, fixedContextId, abortController.signal,
-              );
-              if ("unavailable" in read) throw read.unavailable;
-              const { remote, snapshot, cacheError } = read;
-              if (
-                abortController.signal.aborted ||
-                isContextBlocked(agent.id, fixedContextId)
-              ) return;
-              conversation = remote?.conversation ?? restoreCachedConversation(snapshot, agent);
-              summaries = snapshot.localDraft ? [summarizeAionConversation(snapshot)] : [];
-              directoryError = cacheError;
-            } else {
-              const page = await directory.list(agent, {
-                offset: 0,
-                limit: directoryPageSize,
-                signal: abortController.signal,
-              });
-              if (abortController.signal.aborted || !mountedRef.current) return;
-              acknowledgeListedDrafts(agent.id, page.contexts, cached);
-              // GetContexts owns the sidebar. GetContext owns the selection and its loading state.
-              updateState(current => ({
-                ...current,
-                remoteContexts: page.contexts,
-                nextRemoteOffset: page.nextOffset,
-                pagination: current.pagination?.offset === page.nextOffset ? current.pagination : undefined,
-                summaries: mergeRemoteSummaries(
-                  agent, page.contexts, [...cached, ...current.summaries],
-                  optimisticContextsRef.current.get(agent.id) ?? new Set(), current.conversation?.contextId,
-                ),
-                ...(!current.selectedContextId && current.status === "loading" ? { status: "ready" } as const : {}),
-              }));
-              return;
-            }
+            const read = await readRemoteConversation(directory, agent, fixedContextId, abortController.signal);
+            if ("unavailable" in read) throw read.unavailable;
+            if (abortController.signal.aborted || isContextBlocked(agent.id, fixedContextId)) return;
+            conversation = read.remote?.conversation ?? restoreCachedConversation(read.snapshot, agent);
+            summaries = read.snapshot.localDraft ? [summarizeAionConversation(read.snapshot)] : [];
+            directoryError = read.cacheError;
           } catch (error) {
-            if (abortController.signal.aborted) {
-              return;
-            }
+            if (abortController.signal.aborted) return;
             directoryError = asError(error);
-            conversation = fixedContextId
-              ? emptyConversation(agent, fixedContextId)
-              : undefined;
-            summaries = mergeRemoteSummaries(
-              agent,
-              [],
-              cached,
-              optimisticContextsRef.current.get(agent.id) ?? new Set(),
-            );
+            conversation = emptyConversation(agent, fixedContextId);
+            summaries = mergeRemoteSummaries(agent, [], cached, optimisticContextsRef.current.get(agent.id) ?? new Set());
           }
         } else {
           const snapshot = fixedContextId
@@ -509,8 +537,7 @@ export function useAionConversations({
           remoteContexts: [],
           selectedContextId: fixedContextId,
           conversation,
-          status:
-            directoryError && !fixedContextId ? "error" : "ready",
+          status: "ready",
           error: directoryError,
         }));
       })
@@ -530,11 +557,10 @@ export function useAionConversations({
       });
     return () => abortController.abort();
   }, [
-    acknowledgeListedDrafts,
     agent,
     directory,
-    directoryPageSize,
     fixedContextId,
+    loadPage,
     readRemoteConversation,
     reloadToken,
     store,
@@ -878,70 +904,19 @@ export function useAionConversations({
     [agent, enqueueMutation, isContextBlocked, now, store, updateState],
   );
 
-  const loadNextPage = useCallback(async () => {
-    const current = stateRef.current;
-    if (!agent || !directory || current.agentId !== agent.id || current.nextRemoteOffset === undefined) {
-      return;
-    }
-    pageAbortRef.current?.abort();
-    metadataAbortRef.current?.abort();
-    const abortController = new AbortController();
-    pageAbortRef.current = abortController;
-    const offset = current.nextRemoteOffset;
-    const pendingPage = { offset };
-    updateState((value) => ({ ...value, pagination: pendingPage }));
-    const isCurrentPage = () => !abortController.signal.aborted && mountedRef.current &&
-      stateRef.current.agentId === agent.id && stateRef.current.pagination === pendingPage;
-    try {
-      const page = await directory.list(agent, {
-        offset,
-        limit: directoryPageSize,
-        signal: abortController.signal,
-      });
-      const cached = await store.list(agent.id);
-      if (!isCurrentPage()) return;
-      acknowledgeListedDrafts(agent.id, page.contexts, cached);
-      updateState((value) => {
-        const remoteContexts = [
-          ...value.remoteContexts,
-          ...page.contexts.filter(
-            (context) => !value.remoteContexts.some(
-              (existing) => existing.contextId === context.contextId,
-            ),
-          ),
-        ];
-        return {
-          ...value,
-          summaries: mergeRemoteSummaries(
-            agent,
-            remoteContexts,
-            [...cached, ...value.summaries],
-            optimisticContextsRef.current.get(agent.id) ?? new Set(),
-            value.conversation?.contextId,
-          ),
-          remoteContexts,
-          nextRemoteOffset: page.nextOffset,
-          pagination: undefined,
-        };
-      });
-      // React may not have rendered this range when a waiting refresh resumes.
-      return offset + page.contexts.length;
-    } catch (error) {
-      if (isCurrentPage()) {
-        updateState((value) => ({
-          ...value,
-          pagination: { offset, error: asError(error) },
-        }));
-      }
-    }
-  }, [acknowledgeListedDrafts, agent, directory, directoryPageSize, store, updateState]);
-
   const loadMoreConversations = useCallback(async () => {
-    // Refresh waits for the whole operation, including the cache/state update.
-    const request = loadNextPage();
-    pageRequestRef.current = request;
-    await request;
-  }, [loadNextPage]);
+    const offset = stateRef.current.nextRemoteOffset;
+    if (offset !== undefined) await requestPage(offset);
+  }, [requestPage]);
+
+  const cancelPendingContinuation = useCallback(() => {
+    const page = stateRef.current.pagination;
+    // An in-flight deletion can shift a continuation cursor.
+    if (page && page.offset !== null && !page.error) {
+      pageAbortRef.current?.abort();
+      updateState((current) => ({ ...current, pagination: undefined }));
+    }
+  }, [updateState]);
 
   const removeConversation = useCallback(
     async (contextId: ContextId) => {
@@ -968,11 +943,9 @@ export function useAionConversations({
       }
       // Cancel stale reads before they can repopulate this context or its cache.
       selectionAbortRef.current?.abort();
-      pageAbortRef.current?.abort();
+      cancelPendingContinuation();
       metadataAbortRef.current?.abort();
       ++loadGenerationRef.current;
-      const page = stateRef.current.pagination;
-      if (page && !page.error) updateState((current) => ({ ...current, pagination: undefined }));
       try {
         if (directory) {
           if (!directory.delete) {
@@ -1016,8 +989,9 @@ export function useAionConversations({
         ) {
           return;
         }
-        pageAbortRef.current?.abort();
+        cancelPendingContinuation();
         metadataAbortRef.current?.abort();
+        const firstPage = stateRef.current.pagination;
         updateState((current) => {
           const wasListed = current.remoteContexts.some(
             (context) => context.contextId === contextId,
@@ -1033,7 +1007,7 @@ export function useAionConversations({
             nextRemoteOffset: current.nextRemoteOffset === undefined
               ? undefined
               : Math.max(0, current.nextRemoteOffset - (wasListed ? 1 : 0)),
-            pagination: !wasListed && current.pagination?.error ? current.pagination : undefined,
+            pagination: wasListed && current.pagination?.offset !== null ? undefined : current.pagination,
             selectedContextId:
               current.selectedContextId === contextId
                 ? undefined
@@ -1046,6 +1020,8 @@ export function useAionConversations({
             error: cacheError,
           };
         });
+        // A first page started before deletion could still count the removed row in its next offset.
+        if (firstPage?.offset === null && !firstPage.error) void requestPage(null);
       } catch (error) {
         const safeError = error instanceof AionConversationDirectoryError
           ? error
@@ -1069,7 +1045,7 @@ export function useAionConversations({
       }
     },
     [
-      agent, createId, directory, enqueueMutation, now, removalScope, store,
+      agent, cancelPendingContinuation, createId, directory, enqueueMutation, now, removalScope, requestPage, store,
       updateRemoval, updateState,
     ],
   );
@@ -1199,7 +1175,9 @@ export function useAionConversations({
     removeConversation,
     clearSelection,
     reload,
-    retry: page?.error && !state.error ? () => { void loadMoreConversations(); } : reload,
+    retry: page?.error && !state.error ? () => {
+      if (stateRef.current.pagination === page) void requestPage(page.offset);
+    } : reload,
     refreshMetadata,
   };
 }

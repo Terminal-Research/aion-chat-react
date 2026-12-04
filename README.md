@@ -423,8 +423,9 @@ Hosts that store navigation in the URL can pass `selectedAgentIdentityId` and
 `selectedContextId`, and update the URL through `onAgentChange` and
 `onContextChange`. A saved agent opens directly on Threads. Pass a thread ID to
 open its conversation or `null` to show the agent's thread list.
-If **Load more** fails, the sidebar keeps the selected thread open. **Try again**
-retries the failed page at its offset. Headless callers can use
+If the initial thread list or **Load more** fails, the sidebar shows **Try again**
+and keeps the selected thread open. Retrying requests only the failed page,
+starting at offset zero for the initial list. Headless callers can use
 `useAionConversations().retry()` for the same behavior.
 
 If a first send fails before the server confirms the new thread, reopening

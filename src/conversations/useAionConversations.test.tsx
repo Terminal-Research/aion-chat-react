@@ -687,6 +687,57 @@ describe("useAionConversations", () => {
     expect(result.current.conversation?.contextId).toBe("selected");
   });
 
+  it("keeps locally created drafts visible when the first page fails", async () => {
+    const store = createInMemoryAionConversationStore();
+    const list = vi.fn<AionConversationDirectory["list"]>()
+      .mockResolvedValueOnce({ contexts: [] })
+      .mockRejectedValueOnce(new Error("List unavailable"))
+      .mockResolvedValueOnce({ contexts: [remoteContext("other", "2026-09-03T14:00:00Z")] });
+    const load = vi.fn<AionConversationDirectory["load"]>();
+    const directory = { list, load };
+    const { result } = renderHook(() => useAionConversations({
+      agent: FIRST_AGENT, directory, store, createId: () => "draft",
+    }));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    act(() => { result.current.createConversation(); result.current.reload(); });
+    await waitFor(() => expect(result.current.error?.message).toBe("List unavailable"));
+    expect(result.current.summaries.map((row) => row.contextId)).toEqual(["draft"]);
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.summaries.map((row) => row.contextId)).toEqual(["draft", "other"]));
+    expect(result.current.error).toBeUndefined();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("ignores a first-page retry from a previous directory for the same agent", async () => {
+    const store = createInMemoryAionConversationStore();
+    const pending = deferredPage();
+    const list = vi.fn<AionConversationDirectory["list"]>()
+      .mockRejectedValueOnce(new Error("List unavailable")).mockReturnValueOnce(pending.promise);
+    const load = vi.fn<AionConversationDirectory["load"]>().mockResolvedValue(remoteResult("saved"));
+    const latest = vi.fn<AionConversationDirectory["list"]>()
+      .mockResolvedValue({ contexts: [remoteContext("current", "2026-09-03T14:00:00Z")] });
+    const hook = renderHook(({ directory }) => useAionConversations({
+      agent: FIRST_AGENT, directory, store, selectedContextId: "saved",
+    }), { initialProps: { directory: { list, load } } });
+    await waitFor(() => expect(hook.result.current.error?.message).toBe("List unavailable"));
+    const retryPrevious = hook.result.current.retry;
+    act(retryPrevious);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    hook.rerender({ directory: { list: latest, load } });
+    await waitFor(() => expect(hook.result.current.summaries.some((row) => row.contextId === "current")).toBe(true));
+    await act(async () => {
+      pending.resolve({ contexts: [remoteContext("old", "2026-09-03T13:00:00Z")] });
+      await pending.promise;
+      retryPrevious();
+    });
+    expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(latest).toHaveBeenCalledOnce();
+    expect(hook.result.current.summaries.some((row) => row.contextId === "old")).toBe(false);
+    expect(hook.result.current.conversation?.contextId).toBe("saved");
+    expect(hook.result.current.error).toBeUndefined();
+  });
+
   it("keeps a fixed context usable when history is unavailable", async () => {
     const store = createInMemoryAionConversationStore();
     const directory: AionConversationDirectory = {
