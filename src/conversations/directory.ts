@@ -373,25 +373,6 @@ export function normalizeAionRemoteConversation(
   } };
 }
 
-/** Prepend older whole tasks. Keep the current versions of any tasks updated during the request. */
-export function prependContextTasks(
-  current: ChatConversationState, older: ChatConversationState,
-): ChatConversationState {
-  const ids = new Set(Object.keys(older.tasks).filter((id) => !Object.hasOwn(current.tasks, id)));
-  const tasks = Object.entries(older.tasks).filter(([id]) => ids.has(id));
-  const artifacts = Object.entries(older.artifacts).filter(([, a]) => ids.has(a.taskId));
-  const existing = new Set(current.messages.map((m) => m.id));
-  const messages = older.messages.filter((m) => m.taskId && ids.has(m.taskId) && !existing.has(m.id));
-  const messageIds = new Set(messages.map((m) => m.id));
-  const artifactIds = new Set(artifacts.map(([id]) => id));
-  const transcript = older.transcript.filter((item) =>
-    (item.type === "task" ? ids : item.type === "artifact" ? artifactIds : messageIds).has(item.id));
-  return { ...current, olderTasksPageToken: older.olderTasksPageToken,
-    tasks: { ...Object.fromEntries(tasks), ...current.tasks },
-    artifacts: { ...Object.fromEntries(artifacts), ...current.artifacts },
-    messages: [...messages, ...current.messages], transcript: [...transcript, ...current.transcript] };
-}
-
 /** Unwraps a JSON-RPC directory response or throws a typed failure. */
 export function aionConversationDirectoryResult(
   value: unknown,

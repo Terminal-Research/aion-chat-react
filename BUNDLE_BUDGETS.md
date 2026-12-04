@@ -14,7 +14,7 @@ byte-level noise while material growth requires an explicit review.
 
 | Entry | Baseline raw | Baseline gzip | Raw budget | Gzip budget |
 | --- | ---: | ---: | ---: | ---: |
-| Core `dist/index.js` | 120.9 kB | 32.7 kB | 119 KiB | 32 KiB |
+| Core `dist/index.js` | 125.4 kB | 33.8 kB | 124 KiB | 33.5 KiB |
 | Profile `dist/profile.js` | 15.1 kB | 5.2 kB | 18 KiB | 6 KiB |
 | Direct A2A `dist/a2a/direct.js` | 32.5 kB | 10.4 kB | 33 KiB | 11 KiB |
 | Apollo `dist/graphql/apollo.js` | 42.0 kB | 13.3 kB | 42 KiB | 13.25 KiB |
@@ -24,7 +24,10 @@ byte-level noise while material growth requires an explicit review.
 | Browser storage `dist/storage/browser.js` | 9.8 kB | 3.2 kB | 16 KiB | 5 KiB |
 | Styles `dist/styles.css` | 35.6 kB | 5.7 kB | 36 KiB | 6 KiB |
 
-On 2026-12-03 the core entry measured 120,913 raw bytes and 32,676 gzip bytes. It includes the restored\ntranscript, its task details, and per-turn reconciliation for live replies.\n\nThe core entry includes the default message, activity, Markdown, motion,
+On 2026-12-03 the core entry measured 120,913 raw bytes and 32,676 gzip bytes. It includes the restored
+transcript, its task details, and per-turn reconciliation for live replies.
+
+The core entry includes the default message, activity, Markdown, motion,
 conversation storage, and workspace navigation. The profile view is loaded
 only when opened. Direct A2A, Apollo, standalone GraphQL, browser storage, and
 Files uploads remain isolated where their host dependencies or browser APIs
@@ -85,3 +88,13 @@ already exceeded the old raw allowance. Only core's allowance increases;
 Direct A2A decreases by 308 / 79 bytes and both GraphQL entries decrease by
 263 / 62 bytes. No runtime dependency is added and transport code stays out
 of core.
+
+The 2026-12-03 controlled thread selection change adds 2,167 raw bytes and
+545 gzip bytes to core. With the same build toolchain, `a8c7e95` measured
+118,290 raw and 32,093 gzip bytes. Core now measures 120,457 raw and 32,638
+gzip bytes, including its relative imports.
+
+The combined URL-selected thread and task-history paging release measures
+125,392 raw bytes and 33,808 gzip bytes for the core entry. The core reducer
+combines pages that the transport already decoded. The direct A2A and GraphQL
+entries retain ownership of protocol decoding.

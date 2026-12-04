@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChatAgent } from "../model";
+import { prependContextTasks } from "../reducer";
 import {
   AionConversationDirectoryError,
   aionConversationDirectoryResult,
   normalizeAionContextSummaries,
   normalizeAionConversationDirectoryPageRequest,
   normalizeAionRemoteConversation,
-  prependContextTasks,
   toAionConversationDirectoryError,
 } from "./directory";
 

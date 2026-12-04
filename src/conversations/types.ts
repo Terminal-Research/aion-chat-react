@@ -13,6 +13,8 @@ export interface AionConversationSnapshot {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly conversation: ChatConversationState;
+  /** Locally created thread that has yet to send a request to the agent. */
+  readonly localDraft?: true;
 }
 
 /** Lightweight list projection for one locally known conversation. */
@@ -23,6 +25,8 @@ export interface AionConversationSummary {
   /** Authorized server metadata, kept outside persisted local snapshots. */
   readonly generatedTitle?: string | null;
   readonly generatedSummary?: string | null;
+  /** Whether this thread can still exist only in the local store. */
+  readonly localDraft?: true;
   readonly preview?: string;
   readonly createdAt?: string;
   readonly updatedAt?: string;
@@ -74,6 +78,8 @@ export interface AionConversationStore {
 
 /** Options used when deriving a safe snapshot from live chat state. */
 export interface AionConversationSnapshotOptions {
+  /** Marks a locally created conversation until its first transport turn. */
+  readonly localDraft?: boolean;
   readonly createdAt?: string;
   readonly updatedAt?: string;
 }
