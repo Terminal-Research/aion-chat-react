@@ -5,6 +5,9 @@ All notable changes to this package are documented here. The project follows
 
 ## Unreleased
 
+- Keep the selected conversation open when sidebar pagination fails and retry
+  the failed page at the same offset.
+
 - Restore an unconfirmed thread after a failed first send and offer manual
   retry when the cached message contains the original inputs.
 

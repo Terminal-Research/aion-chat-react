@@ -154,6 +154,28 @@ describe("useAionConversations", () => {
     expect(hook.result.current.conversation).toBeUndefined();
   });
 
+  it("ignores a denial from a superseded thread lookup", async () => {
+    const store = createInMemoryAionConversationStore();
+    let deny!: (error: Error) => void;
+    const previous = new Promise<never>((_, reject) => { deny = reject; });
+    const load = vi.fn<AionConversationDirectory["load"]>()
+      .mockReturnValueOnce(previous).mockResolvedValueOnce(remoteResult("current"));
+    const directory: AionConversationDirectory = { list: () => Promise.resolve({ contexts: [] }), load };
+    const unavailable = vi.fn();
+    const hook = renderHook(({ selectedContextId }) => useAionConversations({
+      store, directory, agent: FIRST_AGENT, selectedContextId, onContextUnavailable: unavailable,
+    }), { initialProps: { selectedContextId: "previous" } });
+    await waitFor(() => expect(load).toHaveBeenCalledOnce());
+    hook.rerender({ selectedContextId: "current" });
+    await waitFor(() => expect(hook.result.current.conversation?.contextId).toBe("current"));
+    await act(async () => {
+      deny(new AionConversationDirectoryError("access_denied", "Previous thread denied", false));
+      await previous.catch(() => undefined);
+    });
+    expect(unavailable).not.toHaveBeenCalled();
+    expect(hook.result.current.conversation?.contextId).toBe("current");
+  });
+
   it("honors a directory confirmation that arrives while the selected context is loading", async () => {
     const draft = createAionConversationSnapshot(remoteConversation("draft"), { localDraft: true });
     const store = createInMemoryAionConversationStore([draft]);
@@ -640,6 +662,29 @@ describe("useAionConversations", () => {
       FIRST_AGENT,
       expect.objectContaining({ offset: 1, limit: 1 }),
     );
+  });
+
+  it("retires a failed page when a refresh changes its cursor", async () => {
+    const store = createInMemoryAionConversationStore();
+    const contexts = [remoteContext("selected", "2026-09-03T14:00:00Z")];
+    const list = vi.fn<AionConversationDirectory["list"]>()
+      .mockResolvedValueOnce({ contexts, nextOffset: 1 })
+      .mockRejectedValueOnce(new Error("Could not load more"))
+      .mockResolvedValueOnce({ contexts })
+      .mockResolvedValueOnce({ contexts, nextOffset: 1 });
+    const directory: AionConversationDirectory = { list, load: () => Promise.resolve(remoteResult("selected")) };
+    const { result } = renderHook(() => useAionConversations({
+      store, directory, agent: FIRST_AGENT, selectedContextId: "selected", directoryPageSize: 1,
+    }));
+    await waitFor(() => expect(result.current.hasMoreConversations && result.current.conversation).toBeTruthy());
+    await act(() => result.current.loadMoreConversations());
+    expect(result.current.error?.message).toBe("Could not load more");
+    await act(() => result.current.refreshMetadata());
+    expect(result.current.hasMoreConversations).toBe(false);
+    await act(() => result.current.refreshMetadata());
+    expect(result.current.hasMoreConversations).toBe(true);
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.conversation?.contextId).toBe("selected");
   });
 
   it("keeps a fixed context usable when history is unavailable", async () => {

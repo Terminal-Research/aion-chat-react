@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -6,6 +7,7 @@ import {
   within,
   waitFor,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AionChatWorkspace } from "./AionChatWorkspace";
@@ -73,6 +75,59 @@ function conversationWithMessage(
 afterEach(cleanup);
 
 describe("AionChatWorkspace", () => {
+  it.each(["page first", "thread first"])("keeps the selected thread and retries the failed sidebar page (%s)", async (order) => {
+    const agent: ChatAgent = { id: "agent", title: "Chat agent", availability: "available" };
+    const lastActivityAt = "2026-12-04T12:00:00Z";
+    const row = (contextId: string) => ({ contextId, title: contextId, lastActivityAt });
+    const history = (contextId: string) => ({
+      conversation: conversationWithMessage(contextId, agent, `Transcript for ${contextId}`),
+      title: contextId, lastActivityAt,
+    });
+    let rejectPage!: (error: Error) => void;
+    const page = new Promise<never>((_, reject) => { rejectPage = reject; });
+    let openThread!: (value: ReturnType<typeof history>) => void;
+    const thread = new Promise<ReturnType<typeof history>>((resolve) => { openThread = resolve; });
+    const list = vi.fn<AionConversationDirectory["list"]>()
+      .mockResolvedValueOnce({ contexts: [row("First"), row("Second")], nextOffset: 2 })
+      .mockReturnValueOnce(page)
+      .mockResolvedValueOnce({ contexts: [row("Third")] });
+    const load = vi.fn<AionConversationDirectory["load"]>()
+      .mockResolvedValueOnce(history("First")).mockReturnValueOnce(thread);
+    const directory = { list, load };
+    const transport = new FakeAionChatTransport(() => []);
+    const change = vi.fn();
+    function Host() {
+      const [selected, setSelected] = useState<string | null>("First");
+      return <AionChatWorkspace fixedAgent={agent} transport={transport} conversationDirectory={directory}
+        selectedContextId={selected} onContextChange={(id) => { change(id); setSelected(id ?? null); }} />;
+    }
+    render(<Host />);
+    await within(await screen.findByRole("log")).findByText("Transcript for First");
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Second/u }));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    const deny = async () => {
+      rejectPage(new AionConversationDirectoryError("access_denied", "Page denied", false));
+      await page.catch(() => undefined);
+    };
+    const open = async () => {
+      openThread(history("Second"));
+      await thread;
+    };
+    await act(order === "page first" ? deny : open);
+    await act(order === "page first" ? open : deny);
+
+    expect(change.mock.calls).toEqual([["Second"]]);
+    expect(load.mock.calls[1]?.[2]?.signal?.aborted).toBe(false);
+    expect(within(screen.getByRole("log")).getByText("Transcript for Second")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" }));
+    await screen.findByRole("button", { name: /^Third/u });
+    expect(list.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 2, 2]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: /^Second/u }).getAttribute("aria-current")).toBe("true");
+  });
+
   it.each<ChatPart>([
     { type: "file", file: { name: "report.pdf", url: "https://files.test/temporary-grant" } },
     { type: "text", text: "With custom input", metadata: { token: "temporary-grant" } },

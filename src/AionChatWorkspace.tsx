@@ -513,7 +513,7 @@ function AionChatWorkspaceContent({
           onNewConversation={createConversation}
           onSelectConversation={selectConversation}
           onRetryCatalog={catalogState.reload}
-          onRetryConversations={conversations.reload}
+          onRetryConversations={conversations.retry}
           onLoadMoreConversations={() => {
             void conversations.loadMoreConversations();
           }}

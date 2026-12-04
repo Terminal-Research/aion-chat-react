@@ -72,6 +72,8 @@ export interface UseAionConversationsResult {
   readonly canRemoveConversation: boolean;
   readonly clearSelection: () => void;
   readonly reload: () => void;
+  /** Retries the displayed navigation error, resuming a failed page at its cursor. */
+  readonly retry: () => void;
   /**
    * Refresh metadata after pending pagination, preserving selection and chat.
    * A newer pagination request or scope change cancels an obsolete refresh.
@@ -88,6 +90,10 @@ interface ConversationHookState {
   readonly conversation?: ChatConversationState;
   readonly status: AionNavigationLoadStatus;
   readonly error?: Error;
+  /** Set only when the selected thread's own lookup confirms it is unavailable. */
+  readonly unavailableContextId?: ContextId;
+  /** A page at this offset is pending until it succeeds or records an error. */
+  readonly pagination?: { readonly offset: number; readonly error?: Error };
   readonly remoteContexts: readonly AionRemoteContextSummary[];
   readonly nextRemoteOffset?: number;
 }
@@ -311,19 +317,22 @@ export function useAionConversations({
     agent: ChatAgent,
     contextId: ContextId,
     signal: AbortSignal,
-  ): Promise<{ remote?: AionRemoteConversation; snapshot: AionConversationSnapshot; cacheError?: Error }> => {
+  ): Promise<
+    { remote?: AionRemoteConversation; snapshot: AionConversationSnapshot; cacheError?: Error } |
+    { unavailable: AionConversationDirectoryError }
+  > => {
     let remote: AionRemoteConversation;
     try {
       remote = await source.load(agent, contextId, { signal });
     } catch (error) {
-      if (signal.aborted || !(error instanceof AionConversationDirectoryError) || error.code !== "context_not_found") {
-        throw error;
-      }
+      if (signal.aborted || !(error instanceof AionConversationDirectoryError)) throw error;
+      if (error.code === "access_denied") return { unavailable: error };
+      if (error.code !== "context_not_found") throw error;
       // A concurrent directory page may already have confirmed this context.
       await mutationQueueRef.current;
       const snapshot = await store.load(agent.id, contextId);
       if (!snapshot?.localDraft || stateRef.current.remoteContexts.some((item) => item.contextId === contextId)) {
-        throw error;
+        return { unavailable: error };
       }
       return { snapshot };
     }
@@ -433,9 +442,11 @@ export function useAionConversations({
         if (directory) {
           try {
             if (fixedContextId) {
-              const { remote, snapshot, cacheError } = await readRemoteConversation(
+              const read = await readRemoteConversation(
                 directory, agent, fixedContextId, abortController.signal,
               );
+              if ("unavailable" in read) throw read.unavailable;
+              const { remote, snapshot, cacheError } = read;
               if (
                 abortController.signal.aborted ||
                 isContextBlocked(agent.id, fixedContextId)
@@ -456,6 +467,7 @@ export function useAionConversations({
                 ...current,
                 remoteContexts: page.contexts,
                 nextRemoteOffset: page.nextOffset,
+                pagination: current.pagination?.offset === page.nextOffset ? current.pagination : undefined,
                 summaries: mergeRemoteSummaries(
                   agent, page.contexts, [...cached, ...current.summaries],
                   optimisticContextsRef.current.get(agent.id) ?? new Set(), current.conversation?.contextId,
@@ -634,6 +646,7 @@ export function useAionConversations({
       summaries: replaceSummary(current.summaries, summary),
       remoteContexts: current.remoteContexts,
       nextRemoteOffset: current.nextRemoteOffset,
+      pagination: current.pagination,
       selectedContextId: contextId,
       conversation,
       status: "ready",
@@ -662,6 +675,7 @@ export function useAionConversations({
           updateState((current) => ({
             ...current,
             selectedContextId: contextId,
+            unavailableContextId: undefined,
             conversation: undefined,
             status: "ready",
             error: undefined,
@@ -676,6 +690,7 @@ export function useAionConversations({
       updateState((current) => ({
         ...current,
         selectedContextId: contextId,
+        unavailableContextId: undefined,
         conversation: undefined,
         status: "loading",
         error: undefined,
@@ -686,13 +701,10 @@ export function useAionConversations({
           .get(agent.id)
           ?.has(contextId);
         const listedRemotely = stateRef.current.remoteContexts.some((context) => context.contextId === contextId);
-        let snapshot = !directory || (optimistic && !listedRemotely)
+        const cached = !directory || (optimistic && !listedRemotely)
           ? await store.load(agent.id, contextId) : null;
-        let remote: AionRemoteConversation | undefined;
-        let cacheError: Error | undefined;
-        if (directory && (!snapshot?.localDraft || snapshot.conversation.turns.length > 0)) {
-          ({ remote, snapshot, cacheError } = await readRemoteConversation(directory, agent, contextId, abortController.signal));
-        }
+        const read = directory && (!cached?.localDraft || cached.conversation.turns.length > 0)
+          ? await readRemoteConversation(directory, agent, contextId, abortController.signal) : undefined;
         if (
           abortController.signal.aborted || !mountedRef.current ||
           loadGenerationRef.current !== generation ||
@@ -700,6 +712,13 @@ export function useAionConversations({
         ) {
           return;
         }
+        if (read && "unavailable" in read) {
+          updateState((current) => ({
+            ...current, unavailableContextId: contextId, status: "error", error: read.unavailable,
+          }));
+          return;
+        }
+        const snapshot = read?.snapshot ?? cached;
         if (!snapshot) {
           updateState((current) => ({
             ...current,
@@ -707,6 +726,7 @@ export function useAionConversations({
               (summary) => summary.contextId !== contextId,
             ),
             selectedContextId: undefined,
+            unavailableContextId: contextId,
             conversation: undefined,
             status: "error",
             error: conversationError(),
@@ -718,6 +738,7 @@ export function useAionConversations({
           optimistic.add(contextId);
           optimisticContextsRef.current.set(agent.id, optimistic);
         }
+        const remote = read?.remote;
         updateState((current) => ({
           ...current,
           summaries: remote || snapshot.localDraft
@@ -731,8 +752,8 @@ export function useAionConversations({
           conversation: remote
             ? { ...remote.conversation, agent }
             : restoreCachedConversation(snapshot, agent),
-          status: cacheError ? "error" : "ready",
-          error: cacheError,
+          status: read?.cacheError ? "error" : "ready",
+          error: read?.cacheError,
         }));
       } catch (error) {
         if (abortController.signal.aborted) {
@@ -859,7 +880,7 @@ export function useAionConversations({
 
   const loadNextPage = useCallback(async () => {
     const current = stateRef.current;
-    if (!agent || !directory || current.nextRemoteOffset === undefined) {
+    if (!agent || !directory || current.agentId !== agent.id || current.nextRemoteOffset === undefined) {
       return;
     }
     pageAbortRef.current?.abort();
@@ -867,11 +888,10 @@ export function useAionConversations({
     const abortController = new AbortController();
     pageAbortRef.current = abortController;
     const offset = current.nextRemoteOffset;
-    updateState((value) => ({
-      ...value,
-      status: "loading",
-      error: undefined,
-    }));
+    const pendingPage = { offset };
+    updateState((value) => ({ ...value, pagination: pendingPage }));
+    const isCurrentPage = () => !abortController.signal.aborted && mountedRef.current &&
+      stateRef.current.agentId === agent.id && stateRef.current.pagination === pendingPage;
     try {
       const page = await directory.list(agent, {
         offset,
@@ -879,14 +899,7 @@ export function useAionConversations({
         signal: abortController.signal,
       });
       const cached = await store.list(agent.id);
-      if (
-        abortController.signal.aborted ||
-        !mountedRef.current ||
-        stateRef.current.agentId !== agent.id ||
-        stateRef.current.nextRemoteOffset !== offset
-      ) {
-        return;
-      }
+      if (!isCurrentPage()) return;
       acknowledgeListedDrafts(agent.id, page.contexts, cached);
       updateState((value) => {
         const remoteContexts = [
@@ -908,23 +921,16 @@ export function useAionConversations({
           ),
           remoteContexts,
           nextRemoteOffset: page.nextOffset,
-          status: "ready",
-          error: undefined,
+          pagination: undefined,
         };
       });
       // React may not have rendered this range when a waiting refresh resumes.
       return offset + page.contexts.length;
     } catch (error) {
-      if (
-        !abortController.signal.aborted &&
-        mountedRef.current &&
-        stateRef.current.agentId === agent.id &&
-        stateRef.current.nextRemoteOffset === offset
-      ) {
+      if (isCurrentPage()) {
         updateState((value) => ({
           ...value,
-          status: "error",
-          error: asError(error),
+          pagination: { offset, error: asError(error) },
         }));
       }
     }
@@ -965,6 +971,8 @@ export function useAionConversations({
       pageAbortRef.current?.abort();
       metadataAbortRef.current?.abort();
       ++loadGenerationRef.current;
+      const page = stateRef.current.pagination;
+      if (page && !page.error) updateState((current) => ({ ...current, pagination: undefined }));
       try {
         if (directory) {
           if (!directory.delete) {
@@ -1025,6 +1033,7 @@ export function useAionConversations({
             nextRemoteOffset: current.nextRemoteOffset === undefined
               ? undefined
               : Math.max(0, current.nextRemoteOffset - (wasListed ? 1 : 0)),
+            pagination: !wasListed && current.pagination?.error ? current.pagination : undefined,
             selectedContextId:
               current.selectedContextId === contextId
                 ? undefined
@@ -1071,6 +1080,7 @@ export function useAionConversations({
     updateState((current) => ({
       ...current,
       selectedContextId: undefined,
+      unavailableContextId: undefined,
       conversation: undefined,
       status: current.selectedContextId ? "ready" : current.status,
       error: current.selectedContextId ? undefined : current.error,
@@ -1083,12 +1093,8 @@ export function useAionConversations({
       current.agentId !== agent.id || current.status === "idle" ||
       (current.status === "loading" && !current.selectedContextId && !(directory && selectedContextId))) return;
 
-    const error = current.error;
-    const unavailable = !current.conversation && current.selectedContextId === selectedContextId && error instanceof AionConversationDirectoryError &&
-      (error.code === "context_not_found" || error.code === "access_denied");
-    if (selectedContextId && (unavailable ||
-      removals.get(conversationKey(agent.id, selectedContextId))?.status === "deleted" ||
-      (!directory && appliedContextRef.current === selectedContextId && !current.selectedContextId && current.status === "error"))) {
+    if (selectedContextId && (current.unavailableContextId === selectedContextId ||
+      removals.get(conversationKey(agent.id, selectedContextId))?.status === "deleted")) {
       onContextUnavailable?.();
       return;
     }
@@ -1152,6 +1158,7 @@ export function useAionConversations({
             current.conversation?.contextId,
           ),
           nextRemoteOffset: nextOffset,
+          pagination: current.pagination?.offset === nextOffset ? current.pagination : undefined,
         };
       });
     } catch {
@@ -1166,6 +1173,9 @@ export function useAionConversations({
     const key = conversationKey(summary.agentId, summary.contextId);
     return removals.get(key)?.status !== "deleted";
   }), [state.summaries, removals]);
+  const page = state.pagination;
+  const error = state.error ?? page?.error;
+  const pageStatus = page?.error ? "error" : "loading";
   return {
     summaries,
     selectedContextId: state.selectedContextId,
@@ -1177,8 +1187,8 @@ export function useAionConversations({
     canRemoveConversation: Boolean(state.selectedContextId) &&
       (!directory || typeof directory.delete === "function") &&
       selectedRemoval?.status !== "pending" && selectedRemoval?.status !== "deleted",
-    status: state.status,
-    error: state.error,
+    status: state.status === "ready" && page ? pageStatus : state.status,
+    error,
     hasMoreConversations: state.nextRemoteOffset !== undefined,
     createConversation,
     selectConversation,
@@ -1189,6 +1199,7 @@ export function useAionConversations({
     removeConversation,
     clearSelection,
     reload,
+    retry: page?.error && !state.error ? () => { void loadMoreConversations(); } : reload,
     refreshMetadata,
   };
 }
