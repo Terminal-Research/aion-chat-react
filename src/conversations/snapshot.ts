@@ -328,6 +328,7 @@ export function createAionConversationSnapshot(
     createdAt: options.createdAt ?? initialTimestamp(conversation) ?? updatedAt,
     updatedAt,
     conversation: safeConversation(conversation),
+    ...(options.localDraft && conversation.turns.length === 0 ? { localDraft: true } : {}),
   };
 }
 
@@ -342,6 +343,7 @@ export function summarizeAionConversation(
     preview: snapshot.preview,
     createdAt: snapshot.createdAt,
     updatedAt: snapshot.updatedAt,
+    ...(snapshot.localDraft ? { localDraft: true } : {}),
   };
 }
 
@@ -533,6 +535,7 @@ export function parseAionConversationSnapshot(
   const snapshot = createAionConversationSnapshot(candidate.conversation, {
     createdAt: candidate.createdAt,
     updatedAt: candidate.updatedAt,
+    localDraft: candidate.localDraft === true,
   });
   return {
     ...snapshot,

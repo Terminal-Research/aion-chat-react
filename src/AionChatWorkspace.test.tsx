@@ -274,6 +274,49 @@ describe("AionChatWorkspace", () => {
     expect(transport.requests).toEqual([]);
   });
 
+  it("opens Threads immediately and restores the host's selection outside the first directory page", async () => {
+    let finishCatalog!: () => void;
+    const catalogReady = new Promise<void>((resolve) => { finishCatalog = resolve; });
+    const catalog: AionAgentCatalog = {
+      list: async (options) => {
+        await catalogReady;
+        return CATALOG.list(options);
+      },
+    };
+    const load = vi.fn<AionConversationDirectory["load"]>((agent, contextId) =>
+      Promise.resolve({
+        conversation: conversationWithMessage(contextId, agent, "Saved conversation"),
+        lastActivityAt: "2026-09-03T12:00:00.000Z",
+        title: "Saved thread",
+      }),
+    );
+    const directory: AionConversationDirectory = {
+      list: () => Promise.resolve({ contexts: [] }),
+      load,
+    };
+    const onContextChange = vi.fn();
+    render(
+      <AionChatWorkspace
+        catalog={catalog}
+        conversationDirectory={directory}
+        selectedAgentIdentityId="identity-1"
+        selectedContextId="saved"
+        transport={new FakeAionChatTransport(() => [])}
+        onContextChange={onContextChange}
+      />,
+    );
+
+    const navigator = within(screen.getByRole("navigation", { name: "Chat navigation" }));
+    expect(navigator.getByRole("heading", { name: "Threads" })).toBeTruthy();
+    expect(navigator.getByRole("status").textContent).toContain("Loading conversations");
+    finishCatalog();
+    const transcript = await screen.findByRole("log");
+    expect(within(transcript).getByText("Saved conversation")).toBeTruthy();
+    expect(navigator.getByRole("button", { name: /^Saved thread/u }).getAttribute("aria-current")).toBe("true");
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(onContextChange).not.toHaveBeenCalled();
+  });
+
   it("keeps catalog order when a controlled identity is unavailable", async () => {
     const firstAgent: ChatAgent = {
       id: "distribution-first",

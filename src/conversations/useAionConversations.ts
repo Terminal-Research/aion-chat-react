@@ -27,6 +27,7 @@ import {
   summarizeAionConversation,
 } from "./snapshot";
 import type {
+  AionConversationSnapshot,
   AionConversationStore,
   AionConversationSummary,
 } from "./types";
@@ -39,6 +40,10 @@ export interface UseAionConversationsOptions {
   readonly directory?: AionConversationDirectory;
   readonly agent?: ChatAgent;
   readonly fixedContextId?: ContextId;
+  /** Optional navigator selection from the host. Null clears the current thread. */
+  readonly selectedContextId?: ContextId | null;
+  /** The requested conversation was deleted or is unavailable to this agent. */
+  readonly onContextUnavailable?: () => void;
   readonly directoryPageSize?: number;
   readonly createId?: () => string;
   readonly now?: () => string;
@@ -153,6 +158,7 @@ function mergeRemoteSummaries(
   remoteContexts: readonly AionRemoteContextSummary[],
   cached: readonly AionConversationSummary[],
   optimisticContextIds: ReadonlySet<ContextId>,
+  openContextId?: ContextId,
 ): readonly AionConversationSummary[] {
   const cachedById = new Map(
     cached.map((summary) => [summary.contextId, summary]),
@@ -161,12 +167,16 @@ function mergeRemoteSummaries(
     remoteContexts.map(({ contextId }) => contextId),
   );
   const optimistic = sortSummaries(
-    cached.filter(
+    [...cachedById.values()].filter(
       (summary) =>
         optimisticContextIds.has(summary.contextId) &&
         !remoteIds.has(summary.contextId),
     ),
   );
+  // GetContext can open a thread outside the current GetContexts page.
+  const openSummary = openContextId && !remoteIds.has(openContextId) && !optimisticContextIds.has(openContextId)
+    ? cachedById.get(openContextId)
+    : undefined;
   return [
     ...optimistic,
     ...remoteContexts.map((remote) => ({
@@ -175,6 +185,7 @@ function mergeRemoteSummaries(
       generatedTitle: remote.title ?? null,
       generatedSummary: remote.summary ?? null,
     })),
+    ...(openSummary ? [openSummary] : []),
   ];
 }
 
@@ -215,6 +226,8 @@ export function useAionConversations({
   directory,
   agent,
   fixedContextId,
+  selectedContextId,
+  onContextUnavailable,
   directoryPageSize = 50,
   createId = defaultCreateId,
   now = defaultNow,
@@ -223,6 +236,7 @@ export function useAionConversations({
   const welcomeAbortsRef = useRef(new Set<AbortController>());
   const [reloadToken, setReloadToken] = useState(0);
   const loadGenerationRef = useRef(0);
+  const appliedContextRef = useRef<ContextId | null | undefined>(undefined);
   const mutationQueueRef = useRef(Promise.resolve());
   const activeRunContextsRef = useRef(new Set<string>());
   const optimisticContextsRef = useRef(new Map<string, Set<ContextId>>());
@@ -296,6 +310,7 @@ export function useAionConversations({
 
   useEffect(() => {
     const generation = ++loadGenerationRef.current;
+    appliedContextRef.current = undefined;
     const abortController = new AbortController();
     selectionAbortRef.current?.abort();
     pageAbortRef.current?.abort();
@@ -332,8 +347,6 @@ export function useAionConversations({
         const cached = await store.list(agent.id);
         let summaries: readonly AionConversationSummary[];
         let conversation: ChatConversationState | undefined;
-        let remoteContexts: readonly AionRemoteContextSummary[] = [];
-        let nextRemoteOffset: number | undefined;
         let directoryError: Error | undefined;
 
         if (directory) {
@@ -368,14 +381,20 @@ export function useAionConversations({
                 limit: directoryPageSize,
                 signal: abortController.signal,
               });
-              remoteContexts = page.contexts;
-              nextRemoteOffset = page.nextOffset;
-              summaries = mergeRemoteSummaries(
-                agent,
-                remoteContexts,
-                cached,
-                optimisticContextsRef.current.get(agent.id) ?? new Set(),
-              );
+              if (abortController.signal.aborted || !mountedRef.current) return;
+              acknowledgeRemoteContexts(optimisticContextsRef.current, agent.id, page.contexts);
+              // GetContexts owns the sidebar. GetContext owns the selection and its loading state.
+              updateState(current => ({
+                ...current,
+                remoteContexts: page.contexts,
+                nextRemoteOffset: page.nextOffset,
+                summaries: mergeRemoteSummaries(
+                  agent, page.contexts, [...cached, ...current.summaries],
+                  optimisticContextsRef.current.get(agent.id) ?? new Set(), current.conversation?.contextId,
+                ),
+                ...(!current.selectedContextId && current.status === "loading" ? { status: "ready" } as const : {}),
+              }));
+              return;
             }
           } catch (error) {
             if (abortController.signal.aborted) {
@@ -403,22 +422,11 @@ export function useAionConversations({
               : emptyConversation(agent, fixedContextId)
             : undefined;
         }
-        if (
-          !mountedRef.current ||
-          loadGenerationRef.current !== generation
-        ) {
-          return;
-        }
-        acknowledgeRemoteContexts(
-          optimisticContextsRef.current,
-          agent.id,
-          remoteContexts,
-        );
+        if (!mountedRef.current || abortController.signal.aborted || loadGenerationRef.current !== generation) return;
         updateState(() => ({
           agentId: agent.id,
           summaries,
-          remoteContexts,
-          nextRemoteOffset,
+          remoteContexts: [],
           selectedContextId: fixedContextId,
           conversation,
           status:
@@ -538,6 +546,7 @@ export function useAionConversations({
     const snapshot = createAionConversationSnapshot(conversation, {
       createdAt: timestamp,
       updatedAt: timestamp,
+      localDraft: true,
     });
     const summary = summarizeAionConversation(snapshot);
     const optimistic =
@@ -603,17 +612,20 @@ export function useAionConversations({
           ?.has(contextId);
         const listedRemotely = stateRef.current.remoteContexts
           .some((context) => context.contextId === contextId);
-        const remote =
-          directory && (!optimistic || listedRemotely)
-            ? await directory.load(agent, contextId, {
-                signal: abortController.signal,
-              })
-            : undefined;
+        let draft: AionConversationSnapshot | null = null;
+        const remote = directory && (!optimistic || listedRemotely)
+          ? await directory.load(agent, contextId, { signal: abortController.signal }).catch(async (error: unknown) => {
+              if (listedRemotely || !(error instanceof AionConversationDirectoryError) ||
+                error.code !== "context_not_found" || abortController.signal.aborted) throw error;
+              draft = await store.load(agent.id, contextId);
+              if (!draft?.localDraft) throw error;
+            })
+          : undefined;
         const snapshot = remote
           ? createAionConversationSnapshot(remote.conversation, {
               updatedAt: remote.lastActivityAt,
             })
-          : await store.load(agent.id, contextId);
+          : draft ?? await store.load(agent.id, contextId);
         if (
           abortController.signal.aborted ||
           isContextBlocked(agent.id, contextId)
@@ -650,13 +662,18 @@ export function useAionConversations({
           }));
           return;
         }
+        if (snapshot.localDraft) {
+          const optimistic = optimisticContextsRef.current.get(agent.id) ?? new Set<ContextId>();
+          optimistic.add(contextId);
+          optimisticContextsRef.current.set(agent.id, optimistic);
+        }
         updateState((current) => ({
           ...current,
-          summaries: remote
+          summaries: remote || snapshot.localDraft
             ? replaceSummary(current.summaries, {
                 ...summarizeAionConversation(snapshot),
-                generatedTitle: remote.title ?? null,
-                generatedSummary: remote.summary ?? null,
+                generatedTitle: remote?.title ?? null,
+                generatedSummary: remote?.summary ?? null,
               })
             : current.summaries,
           selectedContextId: contextId,
@@ -705,6 +722,7 @@ export function useAionConversations({
       const snapshot = createAionConversationSnapshot(conversation, {
         createdAt: existing?.createdAt,
         updatedAt: now(),
+        localDraft: existing?.localDraft,
       });
       const summary = summarizeAionConversation(snapshot);
       const runKey = `${agent.id}\u0000${snapshot.contextId}`;
@@ -797,8 +815,9 @@ export function useAionConversations({
           summaries: mergeRemoteSummaries(
             agent,
             remoteContexts,
-            cached,
+            [...cached, ...value.summaries],
             optimisticContextsRef.current.get(agent.id) ?? new Set(),
+            value.conversation?.contextId,
           ),
           remoteContexts,
           nextRemoteOffset: page.nextOffset,
@@ -966,8 +985,32 @@ export function useAionConversations({
       ...current,
       selectedContextId: undefined,
       conversation: undefined,
+      status: current.selectedContextId ? "ready" : current.status,
+      error: current.selectedContextId ? undefined : current.error,
     }));
   }, [updateState]);
+
+  useEffect(() => {
+    const current = stateRef.current;
+    if (selectedContextId === undefined || fixedContextId || !agent ||
+      current.agentId !== agent.id || current.status === "idle" ||
+      (current.status === "loading" && !current.selectedContextId && !(directory && selectedContextId))) return;
+
+    const error = current.error;
+    const unavailable = !current.conversation && current.selectedContextId === selectedContextId && error instanceof AionConversationDirectoryError &&
+      (error.code === "context_not_found" || error.code === "access_denied");
+    if (selectedContextId && (unavailable ||
+      removals.get(conversationKey(agent.id, selectedContextId))?.status === "deleted" ||
+      (!directory && appliedContextRef.current === selectedContextId && !current.selectedContextId && current.status === "error"))) {
+      onContextUnavailable?.();
+      return;
+    }
+    if (appliedContextRef.current === selectedContextId) return;
+    appliedContextRef.current = selectedContextId;
+    if (selectedContextId === (current.selectedContextId ?? null)) return;
+    if (selectedContextId) void selectConversation(selectedContextId);
+    else clearSelection();
+  }, [agent, clearSelection, directory, fixedContextId, onContextUnavailable, removals, selectConversation, selectedContextId, state]);
 
   const reload = useCallback(() => {
     setReloadToken((value) => value + 1);
@@ -1017,6 +1060,7 @@ export function useAionConversations({
             remoteContexts,
             current.summaries,
             optimisticContextsRef.current.get(agent.id) ?? new Set(),
+            current.conversation?.contextId,
           ),
           nextRemoteOffset: nextOffset,
         };

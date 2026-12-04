@@ -14,7 +14,7 @@ byte-level noise while material growth requires an explicit review.
 
 | Entry | Baseline raw | Baseline gzip | Raw budget | Gzip budget |
 | --- | ---: | ---: | ---: | ---: |
-| Core `dist/index.js` | 117.3 kB | 31.8 kB | 116 KiB | 31.5 KiB |
+| Core `dist/index.js` | 120.5 kB | 32.6 kB | 119 KiB | 32.25 KiB |
 | Profile `dist/profile.js` | 15.1 kB | 5.2 kB | 18 KiB | 6 KiB |
 | Direct A2A `dist/a2a/direct.js` | 32.5 kB | 10.4 kB | 33 KiB | 11 KiB |
 | Apollo `dist/graphql/apollo.js` | 42.0 kB | 13.3 kB | 42 KiB | 13.25 KiB |
@@ -85,3 +85,8 @@ already exceeded the old raw allowance. Only core's allowance increases;
 Direct A2A decreases by 308 / 79 bytes and both GraphQL entries decrease by
 263 / 62 bytes. No runtime dependency is added and transport code stays out
 of core.
+
+The 2026-12-03 controlled thread selection change adds 2,167 raw bytes and
+545 gzip bytes to core. With the same build toolchain, `a8c7e95` measured
+118,290 raw and 32,093 gzip bytes. Core now measures 120,457 raw and 32,638
+gzip bytes, including its relative imports.

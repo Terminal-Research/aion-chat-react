@@ -82,6 +82,8 @@ export interface AionChatWorkspaceProps
   readonly fixedContextId?: ContextId;
   /** Controls catalog selection by identity; null selects the Aion list. */
   readonly selectedAgentIdentityId?: string | null;
+  /** Opens a conversation in the navigator. Pass null to show the agent's thread list without a selection. */
+  readonly selectedContextId?: ContextId | null;
   readonly startNewConversation?: boolean;
   readonly showNavigator?: boolean;
   /** IANA timezone used to display conversation activity. */
@@ -213,6 +215,7 @@ function AionChatWorkspaceContent({
   fixedAgent,
   fixedContextId,
   selectedAgentIdentityId,
+  selectedContextId,
   startNewConversation = false,
   showNavigator,
   timeZone,
@@ -268,6 +271,9 @@ function AionChatWorkspaceContent({
     directory: conversationDirectory,
     agent,
     fixedContextId,
+    selectedContextId: selectedAgentIdentityId === undefined || selectedEntry?.identityId === selectedAgentIdentityId
+      ? selectedContextId : undefined,
+    onContextUnavailable: () => onContextChange?.(undefined),
     createId,
     now,
   });
@@ -277,6 +283,17 @@ function AionChatWorkspaceContent({
     !fixedContextId &&
     !startNewConversation &&
     (showNavigator ?? true);
+  const requestedEntry = useMemo(
+    () => selectedAgentIdentityId
+      ? preferredIdentityEntry(catalogState.entries, selectedAgentIdentityId)
+      : undefined,
+    [catalogState.entries, selectedAgentIdentityId],
+  );
+  // A restored agent URL should open on Threads before the catalog responds.
+  const showThreads = selectedAgentIdentityId === undefined
+    ? Boolean(fixedAgent) || navigatorView === "conversations"
+    : Boolean(selectedAgentIdentityId && (catalogState.status === "loading" || requestedEntry));
+  const openingRouteAgent = Boolean(selectedAgentIdentityId) && showThreads && !agent;
 
   useEffect(() => {
     if (
@@ -285,12 +302,7 @@ function AionChatWorkspaceContent({
     ) {
       return;
     }
-    const entry = selectedAgentIdentityId
-      ? preferredIdentityEntry(
-          catalogState.entries,
-          selectedAgentIdentityId,
-        )
-      : undefined;
+    const entry = requestedEntry;
     if (
       appliedIdentityIdRef.current === selectedAgentIdentityId &&
       selectedAgentId === entry?.agent.id &&
@@ -305,14 +317,15 @@ function AionChatWorkspaceContent({
     setSelectedAgentId(entry?.agent.id);
     setNavigatorView(entry ? "conversations" : "agents");
     onAgentChange?.(entry?.agent, entry);
-    onContextChange?.(undefined);
+    if (selectedContextId === undefined) onContextChange?.(undefined);
   }, [
-    catalogState.entries,
+    requestedEntry,
     catalogState.status,
     conversations,
     navigatorView,
     onAgentChange,
     onContextChange,
+    selectedContextId,
     selectedAgentId,
     selectedAgentIdentityId,
   ]);
@@ -478,7 +491,7 @@ function AionChatWorkspaceContent({
       />
       {navigatorVisible ? (
         <AionChatNavigator
-          view={fixedAgent ? "conversations" : navigatorView}
+          view={showThreads ? "conversations" : "agents"}
           agents={catalogState.entries}
           conversations={conversations.summaries}
           selectedAgentId={agent?.id}
@@ -490,7 +503,7 @@ function AionChatWorkspaceContent({
           }
           catalogLoading={catalogState.status === "loading"}
           catalogError={catalogState.error}
-          conversationsLoading={conversations.status === "loading"}
+          conversationsLoading={openingRouteAgent || conversations.status === "loading"}
           hasMoreConversations={conversations.hasMoreConversations}
           conversationsError={conversations.error}
           showBack={!fixedAgent}
@@ -565,7 +578,7 @@ function AionChatWorkspaceContent({
                 }
               />
             </AionChatProvider>
-          ) : (
+          ) : openingRouteAgent ? null : (
             <div className="aion-chat__workspace-empty">
               <p>
                 {agent

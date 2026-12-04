@@ -415,6 +415,11 @@ by the browser or runtime and falls back to UTC when it cannot resolve one.
 Hosts should pass an explicit zone when applying a user or organization
 preference, or when server-rendered output must be deterministic.
 
+Hosts that store navigation in the URL can pass `selectedAgentIdentityId` and
+`selectedContextId`, and update the URL through `onAgentChange` and
+`onContextChange`. A saved agent opens directly on Threads. Pass a thread ID to
+open its conversation or `null` to show the agent's thread list.
+
 The workspace also supports `fixedAgent`, `fixedContextId`, and
 `startNewConversation`. A remote directory is intentionally optional so known
 public agents can chat without exposing anonymous conversation history.
