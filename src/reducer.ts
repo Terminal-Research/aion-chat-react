@@ -28,7 +28,8 @@ function appendTranscriptItem(
   item: ChatTranscriptItem,
 ): readonly ChatTranscriptItem[] {
   return items.some(
-    (candidate) => candidate.type === item.type && candidate.id === item.id,
+    (candidate) => candidate.type === item.type && candidate.id === item.id &&
+      (item.type === "message" || candidate.source === item.source),
   )
     ? items
     : [...items, item];
@@ -509,7 +510,10 @@ export function reduceChatConversation(
               [event.artifact.taskId]: {
                 ...artifactTask,
                 artifactIds: appendUnique(
-                  artifactTask.artifactIds,
+                  id === incoming.id ? artifactTask.artifactIds : artifactTask.artifactIds.filter((key) => {
+                    const previous = next.artifacts[key];
+                    return !previous || previous.taskId !== incoming.taskId || previous.artifactId !== incoming.artifactId;
+                  }),
                   artifact.id,
                 ),
               },

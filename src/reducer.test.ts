@@ -352,6 +352,27 @@ describe("reduceChatConversation", () => {
     ]);
   });
 
+  it("renders live status and attachment updates for a task already listed in restored details", () => {
+    const id = "task:report";
+    const artifact = { id, artifactId: "report", taskId: "task", contextId: "context",
+      parts: [{ type: "text" as const, text: "Original" }], lastChunk: true };
+    const task = { id: "task", contextId: "context", status: { state: "working" as const },
+      history: [], artifactIds: [id] };
+    let state = reduceChatConversation({ ...createChatConversationState("context"),
+      tasks: { task }, artifacts: { [id]: artifact },
+      transcript: [{ type: "artifact", id, source: "context" }, { type: "task", id: "task", source: "context" }],
+    }, startedEvent());
+    const base = { requestId: "request-1", turnId: "turn-1", occurredAt: UPDATED_AT };
+    state = reduceChatConversation(state, { ...base, type: "artifact.updated", eventId: "revision",
+      append: false, artifact: { ...artifact, parts: [{ type: "text", text: "Updated" }] } });
+    state = reduceChatConversation(state, { ...base, type: "task.status-changed", eventId: "pause",
+      taskId: "task", contextId: "context", state: "input-required", final: true });
+    expect(state.transcript.filter((item) => item.source === "context")).toHaveLength(2);
+    expect(state.transcript.filter((item) => item.source === undefined).map((item) => item.type))
+      .toEqual(["message", "artifact", "task"]);
+    expect(state.tasks.task?.status.state).toBe("input-required");
+  });
+
   it("continues an appended stream from the restored request and preserves its earlier message", () => {
     const user = userMessage();
     const earlier: ChatMessage = { ...user, id: "previous", role: "assistant",
