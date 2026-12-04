@@ -560,6 +560,8 @@ function AionChatWorkspaceContent({
             >
               <AionChatView
                 {...chatViewProps}
+                onLoadOlderTasks={conversationDirectory ? () => { void conversations.loadOlderTasks(); } : undefined}
+                loadingOlderTasks={conversations.loadingOlderTasks}
                 linkPreviewSource={
                   linkPreviewSource ?? chatViewProps?.linkPreviewSource
                 }

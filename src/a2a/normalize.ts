@@ -253,13 +253,10 @@ function normalizeArtifact(
   const artifactId =
     stringField(artifact, "artifactId", "artifact_id") ||
     context.createEventId();
-  // GetContext flattens artifacts from several tasks. Their local artifact
-  // IDs can repeat, so retain each Context artifact's explicit owning task.
-  const artifactTaskId = stringField(artifact, "taskId", "task_id") || taskId;
   return {
-    id: `${artifactTaskId}:${artifactId}`,
+    id: `${taskId}:${artifactId}`,
     artifactId,
-    taskId: artifactTaskId,
+    taskId,
     contextId,
     name: typeof artifact.name === "string" ? artifact.name : undefined,
     description:
@@ -296,12 +293,16 @@ function normalizeTask(
     stringField(value, "contextId", "context_id") || context.requestId;
   const rawStatus = record(value.status) ?? {};
   const state = taskState(rawStatus.state);
-  const rawStatusMessage = normalizeMessage(rawStatus.message, context);
+  function ownedMessage(raw: unknown) {
+    const message = normalizeMessage(raw, context);
+    return message ? { ...message, taskId, contextId } : undefined;
+  }
+  const rawStatusMessage = ownedMessage(rawStatus.message);
   const statusMessage = rawStatusMessage && state !== "completed"
     ? { ...rawStatusMessage, statusOnly: true } : rawStatusMessage;
   const history = Array.isArray(value.history)
     ? value.history.flatMap((item) => {
-        const message = normalizeMessage(item, context);
+        const message = ownedMessage(item);
         if (!message) return [];
         return [statusMessage?.statusOnly && message.id === statusMessage.id
           ? { ...message, statusOnly: true } : message];

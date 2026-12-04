@@ -7,6 +7,7 @@ import {
   normalizeAionContextSummaries,
   normalizeAionConversationDirectoryPageRequest,
   normalizeAionRemoteConversation,
+  prependContextTasks,
   toAionConversationDirectoryError,
 } from "./directory";
 
@@ -57,136 +58,67 @@ describe("Aion conversation directory normalization", () => {
     ).toThrow(AionConversationDirectoryError);
   });
 
-  it("normalizes a remote conversation without duplicate messages", () => {
-    let id = 0;
-    const conversation = normalizeAionRemoteConversation(
-      {
-        contextId: "context-1",
-        history: [
-          {
-            messageId: "message-1",
-            role: "ROLE_USER",
-            parts: [{ text: "Review this" }],
-          },
-        ],
-        artifacts: [
-          {
-            artifactId: "artifact-1",
-            parts: [{ text: "Result" }],
-          },
-        ],
-        status: {
-          state: "TASK_STATE_COMPLETED",
-          message: {
-            messageId: "message-1",
-            role: "ROLE_AGENT",
-            parts: [{ text: "Review this" }],
-          },
-        },
-        lastActivityAt: "2026-09-03T12:00:00.000Z",
-      },
-      AGENT,
-      "context-1",
-      () => `generated-${++id}`,
-    );
+  const contextId = "ctx";
+  const message = (messageId: string, role: string, text: string) => ({ messageId, role, parts: [{ text }] });
+  const artifact = (artifactId: string, text: string, source?: string) => ({
+    artifactId, parts: [{ text }], metadata: source ? { "aion:sourceMessageId": source } : undefined,
+  });
+  const task = (id: string, history: unknown[], artifacts: unknown[], state = "completed") => ({
+    id, contextId, history, artifacts, status: { state },
+  });
+  const restore = (tasks: unknown[], nextPageToken = "") => normalizeAionRemoteConversation({
+    contextId, tasks, nextPageToken, lastActivityAt: "2026-12-03T12:00:00Z",
+  }, AGENT, contextId, () => "event").conversation;
 
-    expect(conversation.lastActivityAt)
-      .toBe("2026-09-03T12:00:00.000Z");
-    expect(conversation.conversation.messages).toHaveLength(1);
-    expect(
-      conversation.conversation.tasks["aion-context:context-1"],
-    ).toMatchObject({
-      contextId: "context-1",
-      status: { state: "completed" },
-      artifactIds: ["aion-context:context-1:artifact-1"],
-    });
-    expect(conversation.conversation.artifacts).toHaveProperty(
-      "aion-context:context-1:artifact-1",
-    );
-    expect(
-      conversation.conversation.transcript.map((item) => item.type),
-    ).toEqual(["message", "artifact", "task"]);
+  it("renders the returned task history in order and never repeats a projected reply", () => {
+    const older = task("old", [message("q1", "user", "one"), message("a1", "agent", "first"),
+      message("q2", "user", "two"), message("projected-2", "agent", "second")], [artifact("aion:assistant-answer", "first", "a1"),
+      artifact("aion:stream-delta", "second")]);
+    const active = task("working", [message("q3", "user", "three")], [artifact("aion:stream-delta", "partial")], "working");
+    const page = restore([older, active], "cursor");
+    expect(page.messages.flatMap((m) => m.parts.map((p) => p.type === "text" && p.text)))
+      .toEqual(["one", "first", "two", "second", "three"]);
+    expect(page.tasks.old?.history).toHaveLength(4);
+    expect(page.messages.map((m) => m.taskId)).toEqual(["old", "old", "old", "old", "working"]);
+    expect(page.olderTasksPageToken).toBe("cursor");
+    expect(Object.keys(page.artifacts)).toContain("working:aion:stream-delta");
+    expect(restore([older]).messages.at(-1)?.id).toBe(page.messages[3]?.id);
   });
 
-  it("keeps artifacts with the same local ID on their owning context tasks", () => {
-    const contextId = "context-1";
-    const response = (taskId: string, text: string) => ({
-      messageId: `${taskId}-message`, taskId, contextId, role: "agent",
-      parts: [{ kind: "text", text }],
-    });
-    const welcome = response("welcome-task", "Hello!");
-    const reply = response("reply-task", "Your answer");
-    const { conversation } = normalizeAionRemoteConversation({
-      contextId,
-      history: [welcome, reply],
-      // The server lists artifacts newest first, with task-local identities.
-      artifacts: [reply, welcome].map(({ taskId, parts }) => ({
-        taskId, artifactId: "aion:stream-delta", parts,
-      })),
-      status: { state: "completed", message: reply },
-      lastActivityAt: "2026-09-29T13:00:00Z",
-    }, AGENT, contextId, () => "unused");
-
-    expect(Object.values(conversation.artifacts).map((artifact) => ({
-      id: artifact.id, taskId: artifact.taskId, parts: artifact.parts,
-    }))).toEqual([
-      { id: "reply-task:aion:stream-delta", taskId: "reply-task",
-        parts: [{ type: "text", text: "Your answer", metadata: undefined }] },
-      { id: "welcome-task:aion:stream-delta", taskId: "welcome-task",
-        parts: [{ type: "text", text: "Hello!", metadata: undefined }] },
-    ]);
+  it("does not manufacture history from a task’s entries in the artifact inspector", () => {
+    const q = message("q", "user", "question");
+    const both = [artifact("aion:assistant-answer", "  "), artifact("aion:stream-delta", "stream")];
+    expect(restore([task("a", [q], both)]).messages).toHaveLength(1);
+    expect(restore([task("a", [q, message("a", "agent", "answer")], both)]).messages).toHaveLength(2);
+    expect(restore([task("a", [], both)]).messages).toHaveLength(0);
+    expect(restore([task("a", [q], [artifact("aion:stream-delta", "inspect only")])]).messages).toHaveLength(1);
   });
 
-  it("uses a persisted message task ID for a resumable context", () => {
-    const conversation = normalizeAionRemoteConversation(
-      {
-        contextId: "context-1",
-        history: [],
-        artifacts: [],
-        status: {
-          state: "TASK_STATE_INPUT_REQUIRED",
-          message: {
-            messageId: "message-1",
-            taskId: "task-1",
-            role: "ROLE_AGENT",
-            parts: [{ text: "Which project?" }],
-          },
-        },
-        lastActivityAt: "2026-09-03T12:00:00.000Z",
-      },
-      AGENT,
-      "context-1",
-      () => "generated-1",
-    );
-
-    expect(conversation.conversation.tasks["task-1"]).toMatchObject({
-      id: "task-1",
-      contextId: "context-1",
-      status: { state: "input-required" },
-    });
-    expect(
-      conversation.conversation.tasks["aion-context:context-1"],
-    ).toBeUndefined();
+  it("keeps an actionable status prompt on its original resumable task", () => {
+    const pending = { ...task("real", [], [], "input-required"), status: {
+      state: "input-required", message: message("prompt", "agent", "Which project?"),
+    } };
+    const page = restore([pending]);
+    expect(page.messages.map((m) => m.id)).toEqual(["prompt"]);
+    expect(page.tasks.real?.history).toEqual([]);
+    expect(page.tasks.real?.status.message?.taskId).toBe("real");
   });
 
-  it("marks fallback task IDs as unsuitable for continuation", () => {
-    const conversation = normalizeAionRemoteConversation(
-      {
-        contextId: "context-1",
-        history: [],
-        artifacts: [],
-        status: { state: "TASK_STATE_INPUT_REQUIRED" },
-        lastActivityAt: "2026-09-03T12:00:00.000Z",
-      },
-      AGENT,
-      "context-1",
-      () => "generated-1",
-    );
+  it("prepends older whole tasks without replacing a more recent snapshot of a shared ID", () => {
+    const t = (id: string, text: string) => task(id, [message(id + "-q", "agent", text)],
+      [artifact("report", text)]);
+    const current = restore([t("two", "updated"), t("three", "new")], "older");
+    const result = prependContextTasks(current, restore([t("one", "old"), t("two", "stale")]));
+    expect(result.messages.map((m) => m.taskId)).toEqual(["one", "two", "three"]);
+    expect(result.tasks.two).toBe(current.tasks.two);
+    expect(Object.keys(result.artifacts)).toEqual(["one:report", "two:report", "three:report"]);
+    expect(result.olderTasksPageToken).toBeUndefined();
+  });
 
-    expect(
-      conversation.conversation.tasks["aion-context:context-1"]?.metadata,
-    )
-      .toEqual({ aionChatSyntheticTaskId: true });
+  it("rejects duplicate and foreign tasks", () => {
+    const first = task("first", [], []);
+    expect(() => restore([first, first])).toThrow(AionConversationDirectoryError);
+    expect(() => restore([{ ...first, contextId: "foreign" }])).toThrow(AionConversationDirectoryError);
   });
 
   it("maps protocol and transport failures to redaction-safe errors", () => {

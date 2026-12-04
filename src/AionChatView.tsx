@@ -61,6 +61,8 @@ export interface AionChatViewSlots extends AionChatTranscriptSlots {
 export interface AionChatViewProps
   extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
   readonly slots?: AionChatViewSlots;
+  readonly onLoadOlderTasks?: () => void;
+  readonly loadingOlderTasks?: boolean;
   /** Enables previews below completed responses. */
   readonly linkPreviewSource?: AionLinkPreviewSource;
 }
@@ -68,6 +70,8 @@ export interface AionChatViewProps
 /** Inline chat surface backed by the nearest Aion chat provider. */
 export function AionChatView({
   slots = {},
+  onLoadOlderTasks,
+  loadingOlderTasks,
   linkPreviewSource,
   className,
   ...props
@@ -169,6 +173,11 @@ export function AionChatView({
       aria-label={state.agent ? `Chat with ${state.agent.title}` : "Agent chat"}
       {...props}
     >
+      {state.conversation.olderTasksPageToken && onLoadOlderTasks && (
+        <button type="button" disabled={loadingOlderTasks} onClick={onLoadOlderTasks}>
+          {loadingOlderTasks ? "Loading older messages…" : "Load older messages"}
+        </button>
+      )}
       <AionChatTranscript
         key={state.conversation.id}
         activeTurn={activeTurn}

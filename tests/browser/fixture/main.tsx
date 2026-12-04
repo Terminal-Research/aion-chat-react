@@ -181,8 +181,8 @@ const directory: AionConversationDirectory = {
         : undefined,
     });
   },
-  load: async (agent, contextId) => {
-    if (fixtureOptions.has("transcript")) return restoredThread(agent, contextId);
+  load: async (agent, contextId, options) => {
+    if (fixtureOptions.has("transcript")) return restoredThread(agent, contextId, options?.pageToken);
     if (fixtureOptions.has("deferred-history")) {
       await new Promise<void>((resolve) => {
         window.addEventListener("load-history", () => resolve(), { once: true });

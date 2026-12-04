@@ -21,6 +21,7 @@ import type {
   AionConversationDirectory,
   AionRemoteContextSummary,
 } from "./directory";
+import { prependContextTasks } from "./directory";
 import { AionConversationDirectoryError } from "./directory-error";
 import {
   createAionConversationSnapshot,
@@ -71,6 +72,8 @@ export interface UseAionConversationsResult {
    * A newer pagination request or scope change cancels an obsolete refresh.
    */
   readonly refreshMetadata: () => Promise<void>;
+  readonly loadOlderTasks: () => Promise<void>;
+  readonly loadingOlderTasks: boolean;
 }
 
 interface ConversationHookState {
@@ -685,6 +688,44 @@ export function useAionConversations({
     [agent, directory, enqueueMutation, isContextBlocked, store, updateState],
   );
 
+  const olderRequest = useRef<AbortController | undefined>(undefined);
+  const [loadingOlderTasks, setLoadingOlderTasks] = useState(false);
+  useEffect(() => {
+    setLoadingOlderTasks(false);
+    return () => {
+      olderRequest.current?.abort();
+      olderRequest.current = undefined;
+    };
+  }, [agent?.id, state.selectedContextId, directory]);
+
+  const loadOlderTasks = useCallback(async () => {
+    const current = stateRef.current.conversation;
+    const contextId = current?.contextId;
+    const pageToken = current?.olderTasksPageToken;
+    if (!directory || !agent || !contextId || !pageToken || olderRequest.current) return;
+    const request = new AbortController();
+    const generation = loadGenerationRef.current;
+    olderRequest.current = request;
+    setLoadingOlderTasks(true);
+    try {
+      const older = await directory.load(agent, contextId, { pageToken, signal: request.signal });
+      if (request.signal.aborted || generation !== loadGenerationRef.current || isContextBlocked(agent.id, contextId)) return;
+      updateState((latest) => latest.selectedContextId === contextId &&
+        latest.conversation?.olderTasksPageToken === pageToken
+        ? { ...latest, conversation: prependContextTasks(latest.conversation, older.conversation), error: undefined }
+        : latest);
+    } catch (error) {
+      if (!request.signal.aborted && generation === loadGenerationRef.current) {
+        updateState((latest) => ({ ...latest, error: asError(error) }));
+      }
+    } finally {
+      if (olderRequest.current === request) {
+        olderRequest.current = undefined;
+        setLoadingOlderTasks(false);
+      }
+    }
+  }, [agent, directory, isContextBlocked, updateState]);
+
   const saveConversation = useCallback(
     (incoming: ChatConversationState) => {
       const welcome = incoming.contextId && incoming.agent
@@ -1050,6 +1091,8 @@ export function useAionConversations({
     createConversation,
     selectConversation,
     loadMoreConversations,
+    loadOlderTasks,
+    loadingOlderTasks,
     saveConversation,
     removeConversation,
     clearSelection,

@@ -103,9 +103,7 @@ describe("createDirectAionConversationDirectory", () => {
         id: "request-1",
         result: {
           contextId: "context-1",
-          history: [],
-          artifacts: [],
-          status: { state: "TASK_STATE_WORKING" },
+          tasks: [], nextPageToken: "",
           lastActivityAt: "2026-09-03T12:00:00.000Z",
         },
       }),
@@ -122,7 +120,13 @@ describe("createDirectAionConversationDirectory", () => {
       createModelId: () => "model-1",
     });
 
-    const remote = await directory.load(AGENT, "context-1");
+    const remote = await directory.load(AGENT, "context-1", { pageSize: 2, pageToken: "older" });
+    const body = fetcher.mock.calls[0]?.[1]?.body;
+    expect(typeof body).toBe("string");
+    const params = (JSON.parse(body as string) as { params: unknown }).params;
+    expect(params).toEqual({
+      contextId: "context-1", includeArtifacts: true, pageSize: 2, pageToken: "older",
+    });
 
     expect(remote.conversation.contextId).toBe("context-1");
     expect(remote.lastActivityAt).toBe("2026-09-03T12:00:00.000Z");

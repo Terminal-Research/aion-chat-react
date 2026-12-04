@@ -90,7 +90,8 @@ describe("createAionChatGraphQLConversationDirectory", () => {
             id: "request-1",
             result: {
               contextId: "context-1",
-              history: [
+              nextPageToken: "",
+              tasks: [{ id: "task", contextId: "context-1", history: [
                 {
                   messageId: "message-1",
                   role: "ROLE_AGENT",
@@ -98,7 +99,7 @@ describe("createAionChatGraphQLConversationDirectory", () => {
                 },
               ],
               artifacts: [],
-              status: { state: "TASK_STATE_COMPLETED" },
+              status: { state: "TASK_STATE_COMPLETED" } }],
               lastActivityAt: "2026-09-03T12:00:00.000Z",
             },
           },
@@ -121,7 +122,7 @@ describe("createAionChatGraphQLConversationDirectory", () => {
     expect(observed).toMatchObject({
       request: {
         method: "GetContext",
-        params: { contextId: "context-1" },
+        params: { contextId: "context-1", includeArtifacts: true },
       },
     });
   });

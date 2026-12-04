@@ -24,8 +24,7 @@ it.each([
   let nextId = 0;
   const createId = () => `id-${++nextId}`;
   const sent: AionChatGraphQLVariables[] = [];
-  const history: Record<string, unknown>[] = [];
-  const artifacts: Record<string, unknown>[] = [];
+  const tasks: Record<string, unknown>[] = [];
   let contextId = "";
   const transport = createAionChatGraphQLTransport({
     getAgentCapabilities: () => Promise.resolve({
@@ -47,8 +46,8 @@ it.each([
         artifactId, taskId, parts: message.parts,
         metadata: sourceLinked ? { "aion:sourceMessageId": message.messageId } : undefined,
       };
-      history.push(request, message);
-      artifacts.unshift(artifact);
+      tasks.push({ id: taskId, contextId, history: [request, message],
+        artifacts: restoreArtifacts ? [artifact] : [], status: { state: "completed", message } });
       yield await Promise.resolve({ data: { a2aRpc: {
         __typename: "A2AJsonRpcSuccessResponseGQL" as const,
         jsonrpc: "2.0", id: variables.request.id,
@@ -65,8 +64,7 @@ it.each([
       contextId, lastActivityAt: now(), title: "Welcome test",
     }] : [] }),
     load: () => Promise.resolve(normalizeAionRemoteConversation({
-      contextId, history, artifacts: restoreArtifacts ? artifacts : [],
-      status: { state: "completed", message: history.at(-1) },
+      contextId, tasks, nextPageToken: "",
       lastActivityAt: now(), title: "Welcome test",
     }, agent, contextId, createId)),
   };

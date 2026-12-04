@@ -193,6 +193,8 @@ export type ChatTranscriptItem = (
 
 /** Normalized state consumed by headless hooks and view components. */
 export interface ChatConversationState {
+  /** Cursor for older persisted tasks in this context. */
+  readonly olderTasksPageToken?: string;
   readonly id: ConversationId;
   readonly agent?: ChatAgent;
   readonly contextId?: ContextId;

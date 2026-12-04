@@ -28,3 +28,16 @@ test("reopens a working task, reconciles its live answer, then restores the reco
   await page.getByText("Task details", { exact: true }).click();
   await expect(page.getByText("Final live delivery", { exact: true })).toBeVisible();
 });
+
+test("prepends an older task and displays its final stream once without losing the newer task", async ({ page }) => {
+  await page.goto("/tests/browser/fixture/index.html?transcript");
+  await page.getByRole("button", { name: "Available agent Aion agent", exact: true }).click();
+  await page.locator(".aion-chat__conversation-select").first().click();
+  const messages = page.getByRole("log").locator(".aion-chat__message-content");
+  await expect(messages).toHaveText(["Initial question", "First recorded answer", "Pending question"]);
+  await page.getByRole("button", { name: "Load older messages" }).click();
+  await expect(messages).toHaveText([
+    "Archived question", "Recovered reply", "Initial question", "First recorded answer", "Pending question",
+  ]);
+  await expect(page.getByRole("button", { name: "Load older messages" })).toHaveCount(0);
+});

@@ -222,6 +222,7 @@ function safeConversation(
 ): ChatConversationState {
   return {
     id: conversation.id,
+    olderTasksPageToken: conversation.olderTasksPageToken,
     agent: conversation.agent ? safeAgent(conversation.agent) : undefined,
     contextId: conversation.contextId,
     turns: conversation.turns.map(safeTurn),
@@ -501,6 +502,7 @@ function validConversation(value: unknown): value is ChatConversationState {
       nonEmpty(candidate.id) &&
       validAgent(candidate.agent) &&
       nonEmpty(candidate.contextId) &&
+      (candidate.olderTasksPageToken === undefined || typeof candidate.olderTasksPageToken === "string") &&
       Array.isArray(candidate.turns) &&
       candidate.turns.every(validTurn) &&
       Array.isArray(candidate.messages) &&

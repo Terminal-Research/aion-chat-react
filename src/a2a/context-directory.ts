@@ -6,6 +6,7 @@ import {
   normalizeAionContextSummaries,
   normalizeAionConversationDirectoryPageRequest,
   normalizeAionRemoteConversation,
+  contextTaskRequest,
   toAionConversationDirectoryError,
 } from "../conversations/directory";
 import {
@@ -87,7 +88,7 @@ export function createDirectAionConversationDirectory(
           {
             id: requestId,
             method: "GetContext",
-            params: { contextId },
+            params: contextTaskRequest(contextId, loadOptions),
           },
           operationSignal(loadOptions.signal),
         );

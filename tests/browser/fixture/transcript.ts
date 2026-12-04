@@ -24,16 +24,26 @@ function history(contextId: string) {
   return base;
 }
 
-export function restoredThread(agent: ChatAgent, contextId: string) {
+export function restoredThread(agent: ChatAgent, contextId: string, pageToken?: string) {
+  if (pageToken === "older") {
+    return normalizeAionRemoteConversation({ contextId, lastActivityAt: timestamp, nextPageToken: "",
+      tasks: [{ id: "older-task", contextId, status: { state: "completed" },
+        history: [{ messageId: "old-user", role: "ROLE_USER", parts: [{ text: "Archived question" }] },
+          { messageId: "projected-reply", role: "ROLE_AGENT", parts: [{ text: "Recovered reply" }] }],
+        artifacts: [{ artifactId: "aion:stream-delta", parts: [{ text: "Recovered reply" }] }],
+      }],
+    }, agent, contextId, () => crypto.randomUUID());
+  }
   const completed = saved.has(contextId);
   return normalizeAionRemoteConversation({
-    contextId, history: history(contextId), lastActivityAt: timestamp,
+    contextId, lastActivityAt: timestamp, nextPageToken: "older",
+    tasks: [{ id: taskId, contextId, history: history(contextId),
     status: { state: completed ? "TASK_STATE_COMPLETED" : "TASK_STATE_WORKING",
       message: message(contextId, "progress", "ROLE_AGENT", "Task status text") },
     artifacts: [
       artifact(contextId, "aion:stream-delta", completed ? "Final stream" : "Partial stored stream"),
       ...(completed ? [artifact(contextId, "aion:assistant-answer", "Final live delivery")] : []),
-    ],
+    ] }],
   }, agent, contextId, () => crypto.randomUUID());
 }
 

@@ -3,6 +3,8 @@ import type {
   ChatAgent,
   ChatArtifact,
   ChatConversationState,
+  ChatMessage,
+  ChatTask,
   ChatTranscriptItem,
   ContextId,
 } from "../model";
@@ -22,6 +24,8 @@ export interface AionConversationDirectoryListOptions {
 
 /** Options for loading one remote context. */
 export interface AionConversationDirectoryLoadOptions {
+  readonly pageSize?: number;
+  readonly pageToken?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -98,14 +102,6 @@ function record(value: unknown): UnknownRecord | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as UnknownRecord)
     : undefined;
-}
-
-function field(
-  value: UnknownRecord,
-  camelCase: string,
-  snakeCase: string,
-): unknown {
-  return camelCase in value ? value[camelCase] : value[snakeCase];
 }
 
 function invalidResponse(): AionConversationDirectoryError {
@@ -317,116 +313,83 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function messageTaskId(value: unknown): string | undefined {
-  const message = record(value);
-  return message
-    ? nonEmptyString(field(message, "taskId", "task_id"))
-    : undefined;
+/** Request complete tasks and the artifacts needed to restore chat replies. */
+export function contextTaskRequest(contextId: ContextId, options: AionConversationDirectoryLoadOptions) {
+  const { pageSize, pageToken } = options;
+  if (pageSize !== undefined && (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100)) {
+    throw new RangeError("GetContext pageSize must be between 1 and 100.");
+  }
+  return { contextId, includeArtifacts: true,
+    ...(pageSize === undefined ? {} : { pageSize }), ...(pageToken ? { pageToken } : {}) };
 }
 
-function remoteTaskId(
-  conversation: UnknownRecord,
-  history: readonly unknown[],
-  status: UnknownRecord,
-): string | undefined {
-  return (
-    nonEmptyString(field(conversation, "taskId", "task_id")) ??
-    messageTaskId(status.message) ??
-    [...history].reverse().map(messageTaskId).find(Boolean)
-  );
-}
-
-/** Normalizes the raw GetContext result into renderer-ready chat state. */
+/** Normalize each persisted task through the same A2A task decoder used for live responses. */
 export function normalizeAionRemoteConversation(
   value: unknown,
   agent: ChatAgent,
   requestedContextId: ContextId,
   createId: () => string,
 ): AionRemoteConversation {
-  const conversation = record(value);
-  const contextId = conversation
-    ? field(conversation, "contextId", "context_id")
-    : undefined;
-  const history = conversation?.history;
-  const artifacts = conversation?.artifacts;
-  const status = record(conversation?.status);
-  const lastActivityAt = conversation?.lastActivityAt;
-  if (
-    !conversation ||
-    contextId !== requestedContextId ||
-    !Array.isArray(history) ||
-    !Array.isArray(artifacts) ||
-    !status ||
-    !validTimestamp(lastActivityAt)
-  ) {
-    throw invalidResponse();
-  }
+  const page = record(value);
+  const lastActivityAt = page?.lastActivityAt;
+  if (!page || page.contextId !== requestedContextId || !Array.isArray(page.tasks) ||
+      typeof page.nextPageToken !== "string" || !validTimestamp(lastActivityAt)) throw invalidResponse();
 
-  const persistedTaskId = remoteTaskId(conversation, history, status);
-  const taskId = persistedTaskId ?? `aion-context:${contextId}`;
-  const events = normalizeAionResponse(
-    {
-      kind: "task",
-      id: taskId,
-      contextId,
-      history,
-      artifacts,
-      status,
-      metadata: persistedTaskId
-        ? undefined
-        : { aionChatSyntheticTaskId: true },
-    },
-    {
-      requestId: taskId,
-      turnId: taskId,
-      occurredAt: lastActivityAt,
-      createEventId: createId,
-    },
-  );
-  const task = events.flatMap((event) =>
-    event.type === "task.received" ? [event.task] : [],
-  )[0];
-  if (!task) {
-    throw invalidResponse();
+  const tasks = new Map<string, ChatTask>();
+  const artifacts = new Map<string, ChatArtifact>();
+  const messages: ChatMessage[] = [];
+  const transcript: ChatTranscriptItem[] = [];
+  for (const raw of page.tasks) {
+    const wire = record(raw);
+    const id = nonEmptyString(wire?.id);
+    if (!wire || !id || tasks.has(id) || wire.contextId !== requestedContextId ||
+        !record(wire.status) || !Array.isArray(wire.history) ||
+        (wire.artifacts !== undefined && !Array.isArray(wire.artifacts))) throw invalidResponse();
+    const events = normalizeAionResponse({ task: wire }, {
+      requestId: id, turnId: id, occurredAt: lastActivityAt, createEventId: createId,
+    });
+    const task = events.find((e) => e.type === "task.received")?.task;
+    if (!task) throw invalidResponse();
+    tasks.set(id, task);
+    const owned = events.flatMap((e) => e.type === "artifact.updated" ? [e.artifact] : []);
+    const prompt = task.status.message;
+    const showPrompt = prompt && ["input-required", "auth-required"].includes(task.status.state) &&
+      !task.history.some((message) => message.id === prompt.id);
+    const displayed = showPrompt ? [...task.history, prompt] : task.history;
+    for (const message of displayed) {
+      messages.push(message);
+      transcript.push({ type: "message", id: message.id, source: "context" });
+    }
+    for (const artifact of owned) {
+      artifacts.set(artifact.id, artifact);
+      transcript.push({ type: "artifact", id: artifact.id, source: "context" });
+    }
+    transcript.push({ type: "task", id, source: "context" });
   }
-  const normalizedArtifacts = events.flatMap((event) =>
-    event.type === "artifact.updated" ? [event.artifact] : [],
-  );
-  const messages = task.history;
-  const transcript: ChatTranscriptItem[] = [
-    ...messages.map((message) => ({
-      type: "message" as const,
-      id: message.id,
-      source: "context" as const,
-    })),
-    ...normalizedArtifacts.map((artifact) => ({
-      type: "artifact" as const,
-      id: artifact.id,
-      source: "context" as const,
-    })),
-    { type: "task", id: task.id, source: "context" },
-  ];
+  return { lastActivityAt, ...generatedMetadata(page), conversation: {
+    id: requestedContextId, contextId: requestedContextId, agent, turns: [], messages, transcript,
+    tasks: Object.fromEntries(tasks), artifacts: Object.fromEntries(artifacts), seenEventIds: {},
+    olderTasksPageToken: page.nextPageToken || undefined,
+  } };
+}
 
-  return {
-    lastActivityAt,
-    ...generatedMetadata(conversation),
-    conversation: {
-      id: contextId,
-      agent,
-      contextId,
-      turns: [],
-      messages,
-      transcript,
-      tasks: { [task.id]: task },
-      artifacts: Object.fromEntries(
-        normalizedArtifacts.map((artifact: ChatArtifact) => [
-          artifact.id,
-          artifact,
-        ]),
-      ),
-      seenEventIds: {},
-    },
-  };
+/** Prepend older whole tasks. Keep the current versions of any tasks updated during the request. */
+export function prependContextTasks(
+  current: ChatConversationState, older: ChatConversationState,
+): ChatConversationState {
+  const ids = new Set(Object.keys(older.tasks).filter((id) => !Object.hasOwn(current.tasks, id)));
+  const tasks = Object.entries(older.tasks).filter(([id]) => ids.has(id));
+  const artifacts = Object.entries(older.artifacts).filter(([, a]) => ids.has(a.taskId));
+  const existing = new Set(current.messages.map((m) => m.id));
+  const messages = older.messages.filter((m) => m.taskId && ids.has(m.taskId) && !existing.has(m.id));
+  const messageIds = new Set(messages.map((m) => m.id));
+  const artifactIds = new Set(artifacts.map(([id]) => id));
+  const transcript = older.transcript.filter((item) =>
+    (item.type === "task" ? ids : item.type === "artifact" ? artifactIds : messageIds).has(item.id));
+  return { ...current, olderTasksPageToken: older.olderTasksPageToken,
+    tasks: { ...Object.fromEntries(tasks), ...current.tasks },
+    artifacts: { ...Object.fromEntries(artifacts), ...current.artifacts },
+    messages: [...messages, ...current.messages], transcript: [...transcript, ...current.transcript] };
 }
 
 /** Unwraps a JSON-RPC directory response or throws a typed failure. */

@@ -181,7 +181,9 @@ function findContinuationTaskId(
   if (fromTurn) {
     return fromTurn;
   }
-  return Object.values(state.tasks).find(canContinue)?.id;
+  return [...state.transcript].reverse().find(
+    (item) => item.type === "task" && canContinue(state.tasks[item.id]),
+  )?.id;
 }
 
 /** Provides transport-backed normalized state to headless chat consumers. */

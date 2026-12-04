@@ -6,6 +6,7 @@ import {
   normalizeAionContextSummaries,
   normalizeAionConversationDirectoryPageRequest,
   normalizeAionRemoteConversation,
+  contextTaskRequest,
   toAionConversationDirectoryError,
 } from "../conversations/directory";
 import { assertAionChatGraphQLTarget } from "./target";
@@ -117,7 +118,7 @@ async function conversation(
   const variables = variablesFor(
     agent,
     "GetContext",
-    { contextId },
+    contextTaskRequest(contextId, loadOptions),
     requestId,
     options,
   );
