@@ -15,6 +15,9 @@ import type { AionChatMessageProps } from "./AionChatMessage";
 import type { ChatArtifact, ChatConversationState, ChatMessage } from "./model";
 import { FakeAionChatTransport } from "./testing/fake-transport";
 import { createAionChatGraphQLTransport } from "./graphql/chat-transport";
+import { normalizeAionRemoteConversation } from "./conversations/directory";
+import { createAionConversationSnapshot } from "./conversations/snapshot";
+import { reduceChatConversation } from "./reducer";
 
 const AGENT = {
   id: "distribution-1",
@@ -33,6 +36,79 @@ function createIds(): () => string {
 }
 
 describe("AionChatView", () => {
+  it("restores task outputs beside the recorded reply and updates a resumed file once", () => {
+    const contextId = "context";
+    const occurredAt = "2026-12-10T12:00:00Z";
+    const messaging = "https://docs.aion.to/a2a/extensions/aion/distribution/messaging/1.0.0";
+    const routing = {
+      data: { trajectory: "reply", contextId: "delivery-only" },
+      metadata: { [messaging]: { schema: `${messaging}#MessageActionPayload` } },
+    };
+    const file = (filename: string) => ({
+      filename, url: `https://example.org/${filename}`, mediaType: "text/csv",
+    });
+    const hidden = [
+      "aion:stream-delta", "stream_delta", "aion:thinking-delta",
+      "aion:context-delta", "aion:reaction", "aion:voice-backchannel",
+    ];
+    const { conversation } = normalizeAionRemoteConversation({
+      contextId, lastActivityAt: occurredAt, nextPageToken: "",
+      tasks: [{
+        id: "report-task", contextId, status: { state: "completed" },
+        history: [
+          { messageId: "q", role: "user", parts: [{ text: "Make a report" }] },
+          { messageId: "a", role: "agent", parts: [{ text: "Report ready" }] },
+        ],
+        artifacts: [
+          { artifactId: "aion:assistant-answer", parts: [{ text: "Report ready" }] },
+          ...hidden.map((artifactId) => ({ artifactId, parts: [{ text: artifactId }] })),
+          { artifactId: "report", parts: [file("report.csv"), routing] },
+          { artifactId: "results", parts: [{ data: { title: "Game totals", wins: 4 } }] },
+          { artifactId: "routing-only", parts: [routing] },
+        ],
+      }, {
+        id: "other-task", contextId, history: [], status: { state: "input-required" },
+        artifacts: [{ artifactId: "report", parts: [file("schedule.csv")] }],
+      }],
+    }, AGENT, contextId, createIds());
+    const transport = new FakeAionChatTransport(() => []);
+    const chat = (state: ChatConversationState) => (
+      <AionChatProvider transport={transport} conversation={state}><AionChatView /></AionChatProvider>
+    );
+    const view = render(chat(conversation));
+    const log = screen.getByRole("log");
+    const visibleIds = () => Array.from(log.querySelectorAll("[data-entry-id]"), (entry) =>
+      entry.getAttribute("data-entry-id"));
+    const outputs = ["q", "a", "report-task:report", "report-task:results", "other-task:report"];
+    expect(visibleIds()).toEqual(outputs);
+    expect(screen.getByRole("link", { name: "report.csv" }).getAttribute("href")).toBe(file("report.csv").url);
+    expect(screen.getByRole("link", { name: "schedule.csv" })).toBeTruthy();
+    expect(screen.getByText("Game totals")).toBeTruthy();
+    expect(log.textContent).not.toContain("delivery-only");
+
+    const run = { requestId: "request", turnId: "turn", occurredAt };
+    const resumed = reduceChatConversation(conversation, {
+      ...run, type: "run.started", eventId: "new-request", attempt: 1,
+      userMessage: { id: "resume", role: "user", taskId: "other-task", contextId,
+        createdAt: occurredAt, parts: [{ type: "text", text: "Update the schedule" }] },
+    });
+    const revised = reduceChatConversation(resumed, {
+      ...run, type: "artifact.updated", eventId: "updated-report", append: false, artifact: {
+        ...conversation.artifacts["other-task:report"]!,
+        parts: [{ type: "file", file: { name: "revised.csv", url: file("revised.csv").url } }],
+      },
+    });
+    view.rerender(chat(revised));
+    expect(visibleIds()).toEqual([...outputs, "resume"]);
+    expect(screen.getByRole("link", { name: "revised.csv" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "schedule.csv" })).toBeNull();
+
+    // Saved browser snapshots omit file URLs and most protocol metadata.
+    view.rerender(chat(createAionConversationSnapshot(conversation).conversation));
+    expect(visibleIds()).toEqual(outputs);
+    expect(log.textContent).not.toContain("delivery-only");
+  });
+
   it("keeps task activity out of chat while retaining response details", () => {
     const message: ChatMessage = {
       id: "message-assistant-1",

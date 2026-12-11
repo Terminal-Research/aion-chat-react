@@ -18,11 +18,15 @@ test("reopens a working task, reconciles its live answer, then restores the reco
   await expect(messages).toHaveText([...original, "Continue the review", "Live partial"]);
   await page.evaluate(() => window.dispatchEvent(new Event("finish-transcript")));
   await expect(messages).toHaveText([...original, "Continue the review", "Final live delivery"]);
+  const file = log.getByRole("link", { name: "report.csv" });
+  await expect(file).toHaveAttribute("href", "https://example.org/report.csv");
 
   await threads.nth(1).click();
   await expect(log.getByText("Continue the review")).toHaveCount(0);
+  await expect(file).toHaveCount(0);
   await page.getByRole("button", { name: /Initial question/ }).first().click();
   await expect(messages).toHaveText([...original, "Continue the review", "Final recorded answer"]);
+  await expect(file).toHaveAttribute("href", "https://example.org/report.csv");
   await expect(page.getByText("Final live delivery", { exact: true })).toHaveCount(0);
 });
 
@@ -37,5 +41,6 @@ test("prepends an older task and displays its final stream once without losing t
     "Archived question", "Recovered reply", "Initial question", "First recorded answer", "Pending question",
   ]);
   await expect(page.getByText("Recovered reply", { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("log").getByRole("link", { name: "report.csv" })).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Load older messages" })).toHaveCount(0);
 });

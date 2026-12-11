@@ -22,6 +22,7 @@ import type {
 } from "./AionChatTranscript";
 import { AionChatTranscript } from "./AionChatTranscript";
 import type { ChatTaskState } from "./model";
+import { isMessageActionPart } from "./a2a/message-action";
 import { useAionChat } from "./hooks";
 import type { AionSlotValue } from "./slots";
 import type { AionChatResponseMetadata } from "./AionChatResponseActions";
@@ -30,6 +31,18 @@ const HIDDEN_TASK_ACTIVITY_STATES: ReadonlySet<ChatTaskState> = new Set([
   "submitted",
   "working",
   "completed",
+]);
+
+// GetContext supplies the reply in history. These artifacts carry a copy
+// of the answer, stream state, or a delivery instruction.
+const HIDDEN_CONTEXT_ARTIFACTS: ReadonlySet<string> = new Set([
+  "aion:assistant-answer",
+  "aion:stream-delta",
+  "stream_delta",
+  "aion:thinking-delta",
+  "aion:context-delta",
+  "aion:reaction",
+  "aion:voice-backchannel",
 ]);
 
 type ComposerOwnedProps =
@@ -108,9 +121,9 @@ export function AionChatView({
         turn.assistantMessageIds.map((messageId) => [messageId, turn] as const),
       ),
     );
+    const seenArtifactIds = new Set<string>();
     return state.conversation.transcript.flatMap<AionChatTranscriptEntry>(
       (item) => {
-        if (item.source === "context" && item.type !== "message") return [];
         if (item.type === "message") {
           const message = messagesById.get(item.id);
           const turn = turnsByAssistantMessageId.get(item.id);
@@ -141,8 +154,24 @@ export function AionChatView({
         }
         if (item.type === "artifact") {
           const artifact = state.conversation.artifacts[item.id];
-          return artifact ? [{ type: "artifact" as const, artifact, turnId: item.turnId }] : [];
+          if (!artifact || seenArtifactIds.has(item.id)) return [];
+          const restored = item.source === "context";
+          if (restored && HIDDEN_CONTEXT_ARTIFACTS.has(artifact.artifactId)) return [];
+
+          // A resumed task can repeat a restored output. Both entries point
+          // to its latest contents, so keep its original position.
+          seenArtifactIds.add(item.id);
+          let output = artifact;
+          if (restored) {
+            const parts = artifact.parts.filter((part) => !isMessageActionPart(part));
+            if (parts.length === 0) return [];
+            if (parts.length !== artifact.parts.length) output = { ...artifact, parts };
+          }
+          return [{
+            type: "artifact", source: item.source, turnId: item.turnId, artifact: output,
+          }];
         }
+        if (item.source === "context") return [];
         const task = state.conversation.tasks[item.id];
         return task && !HIDDEN_TASK_ACTIVITY_STATES.has(task.status.state)
           ? [{ type: "task" as const, task }]

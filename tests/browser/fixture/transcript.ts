@@ -8,6 +8,10 @@ const message = (contextId: string, messageId: string, role: string, text: strin
   ({ contextId, taskId, messageId, role, parts: [{ text }] });
 const artifact = (contextId: string, artifactId: string, text: string) =>
   ({ contextId, taskId, artifactId, parts: [{ text }] });
+const report = {
+  artifactId: "report",
+  parts: [{ filename: "report.csv", url: "https://example.org/report.csv", mediaType: "text/csv" }],
+};
 const saved = new Map<string, { userId: string; question: string }>();
 
 function history(contextId: string) {
@@ -30,7 +34,7 @@ export function restoredThread(agent: ChatAgent, contextId: string, pageToken?: 
       tasks: [{ id: "older-task", contextId, status: { state: "completed" },
         history: [{ messageId: "old-user", role: "ROLE_USER", parts: [{ text: "Archived question" }] },
           { messageId: "projected-reply", role: "ROLE_AGENT", parts: [{ text: "Recovered reply" }] }],
-        artifacts: [{ artifactId: "aion:stream-delta", parts: [{ text: "Recovered reply" }] }],
+        artifacts: [{ artifactId: "aion:stream-delta", parts: [{ text: "Recovered reply" }] }, report],
       }],
     }, agent, contextId, () => crypto.randomUUID());
   }
@@ -42,7 +46,7 @@ export function restoredThread(agent: ChatAgent, contextId: string, pageToken?: 
       message: message(contextId, "progress", "ROLE_AGENT", "Task status text") },
     artifacts: [
       artifact(contextId, "aion:stream-delta", completed ? "Final stream" : "Partial stored stream"),
-      ...(completed ? [artifact(contextId, "aion:assistant-answer", "Final live delivery")] : []),
+      ...(completed ? [artifact(contextId, "aion:assistant-answer", "Final live delivery"), report] : []),
     ] }],
   }, agent, contextId, () => crypto.randomUUID());
 }
@@ -63,7 +67,7 @@ export const transcriptTransport: AionChatTransport = {
     yield* normalizeAionResponse({ kind: "task", id: taskId, contextId,
       history: history(contextId),
       status: { state: "TASK_STATE_COMPLETED" },
-      artifacts: [artifact(contextId, "aion:assistant-answer", "Final live delivery")],
+      artifacts: [artifact(contextId, "aion:assistant-answer", "Final live delivery"), report],
     }, coordinates);
   },
 };

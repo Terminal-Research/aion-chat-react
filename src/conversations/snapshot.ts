@@ -1,4 +1,5 @@
 import { isWelcomeRequest, WELCOME_MESSAGE_EXTENSION_URI } from "../welcome";
+import { isMessageActionPart } from "../a2a/message-action";
 import type {
   ChatAgent,
   ChatArtifact,
@@ -213,7 +214,8 @@ function safeArtifact(artifact: ChatArtifact): ChatArtifact {
     contextId: artifact.contextId,
     name: artifact.name,
     description: artifact.description,
-    parts: artifact.parts.map(safePart),
+    // Once metadata is stripped, a delivery instruction would look like user data.
+    parts: artifact.parts.filter((part) => !isMessageActionPart(part)).map(safePart),
     lastChunk: artifact.lastChunk,
     ...(typeof sourceId === "string" && sourceId.length > 0
       ? { metadata: { "aion:sourceMessageId": sourceId } } : {}),
