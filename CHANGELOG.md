@@ -5,6 +5,9 @@ All notable changes to this package are documented here. The project follows
 
 ## Unreleased
 
+- Preview embedded images inline in messages and artifacts. Open the preview
+  to see the full image in the same dialog as linked images.
+
 - Show a retry when the first or a later sidebar page fails. Retrying loads
   that page and keeps the selected conversation open.
 

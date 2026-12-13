@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function openImageThread(page: Page) {
-  await page.goto("/tests/browser/fixture/index.html?image-parts");
+async function openImageThread(page: Page, options = "") {
+  await page.goto("/tests/browser/fixture/index.html?image-parts" + options);
   await page.getByRole("button", {
     name: "Available agent Aion agent", exact: true,
   }).click();
@@ -103,4 +103,16 @@ test("keeps a usable file link when the image URL cannot be loaded", async ({ pa
     .toHaveAttribute("href", "/tests/browser/fixture/image.svg");
   await expect(transcript.getByRole("img", { name: "Landscape.svg" })).toHaveCount(0);
   await expect(transcript.getByRole("button", { name: "Expand Landscape.svg" })).toHaveCount(0);
+});
+
+test("displays an embedded PNG in the transcript and the expanded dialog", async ({ page }) => {
+  await openImageThread(page, "&embedded-image");
+  const preview = page.getByRole("button", { name: "Expand diagram.png" });
+  const thumbnail = preview.getByRole("img");
+  await expect(thumbnail).toHaveAttribute("src", /^blob:/);
+  await expect(thumbnail).toHaveJSProperty("naturalWidth", 1);
+  await preview.click();
+  const expanded = page.getByRole("dialog", { name: "diagram.png" }).getByRole("img");
+  await expect(expanded).toHaveJSProperty("naturalWidth", 1);
+  await expect(expanded).toHaveAttribute("src", (await thumbnail.getAttribute("src"))!);
 });

@@ -4,8 +4,8 @@
     "gzipBytes": 11264
   },
   "dist/index.js": {
-    "rawBytes": 129024,
-    "gzipBytes": 34816
+    "rawBytes": 131072,
+    "gzipBytes": 35840
   },
   "dist/profile.js": {
     "rawBytes": 18432,

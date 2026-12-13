@@ -14,7 +14,7 @@ byte-level noise while material growth requires an explicit review.
 
 | Entry | Baseline raw | Baseline gzip | Raw budget | Gzip budget |
 | --- | ---: | ---: | ---: | ---: |
-| Core `dist/index.js` | 127.6 kB | 34.4 kB | 126 KiB | 34 KiB |
+| Core `dist/index.js` | 129.9 kB | 35.3 kB | 128 KiB | 35 KiB |
 | Profile `dist/profile.js` | 15.1 kB | 5.2 kB | 18 KiB | 6 KiB |
 | Direct A2A `dist/a2a/direct.js` | 32.5 kB | 10.4 kB | 33 KiB | 11 KiB |
 | Apollo `dist/graphql/apollo.js` | 42.0 kB | 13.3 kB | 42 KiB | 13.25 KiB |
@@ -101,3 +101,9 @@ The combined URL-selected thread and task-history paging release measures
 125,392 raw bytes and 33,808 gzip bytes for the core entry. The core reducer
 combines pages that the transport already decoded. The direct A2A and GraphQL
 entries retain ownership of protocol decoding.
+
+The 2026-12-13 embedded image preview increases core by 747 raw bytes and
+329 gzip bytes. With the same toolchain, `6bbb1ad` measured 129,190 raw
+and 34,948 gzip bytes, already above both previous limits. Core now measures
+129,937 raw and 35,277 gzip bytes. Only the core allowance changes. All
+other entries have the same size and there are no new dependencies.

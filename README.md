@@ -72,13 +72,16 @@ renderer. Raw HTML and remote Markdown images are not rendered, unsafe URL
 protocols are removed, and external links use opener isolation. A host can
 replace the Markdown slot when it intentionally needs a different policy.
 
-URL-backed file parts with an `image/*` media type render inline in their
-original part order, so text, an image, and more text remain separate sections.
+File parts with an `image/*` media type render inline in their original part
+order. The viewer uses a safe file URL when available. For embedded base64
+images, it creates a temporary browser URL shared by the preview and the modal.
+Hosts with a Content Security Policy can allow these previews in `img-src`
+with `blob:` for raster images and `data:` for XML images such as SVG.
 Previews preserve aspect ratio and stay within 20% of the viewport height.
-Click or keyboard-activate an image to open a larger, screen-fitting view in the
-themed modal; close it with the X button, Escape, or the backdrop. Failed image
-loads fall back to the file link. Other file parts keep their attachment
-presentation, and byte-only images do not create a preview.
+Click or keyboard-activate an image to open a larger view in the themed modal.
+Close it with the X button, Escape, or the backdrop.
+Failed images fall back to the file link or attachment label. Other file
+types keep their attachment presentation.
 
 Pass a stable `linkPreviewSource` to `AionChatWorkspace`, `AionChatView`, or
 `AionChatTranscript` to enable cards below completed assistant responses. Links

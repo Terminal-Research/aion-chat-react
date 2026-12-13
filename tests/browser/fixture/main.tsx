@@ -125,7 +125,11 @@ function conversation(
         { type: "text", text: "Before the image." },
         {
           type: "file",
-          file: {
+          file: fixtureOptions.has("embedded-image") ? {
+            name: "diagram.png",
+            mediaType: "image/png",
+            bytes: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          } : {
             name: "Landscape.svg",
             mediaType: "image/svg+xml",
             url: "/tests/browser/fixture/image.svg",

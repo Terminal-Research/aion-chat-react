@@ -120,15 +120,13 @@ function dataTitle(part: ChatDataPart): string | undefined {
   );
 }
 
-/**
- * Previews URL-backed images and links other A2A files using safe URLs only.
- * Byte-only files retain their attachment label and media type.
- */
+/** Previews images from safe URLs or embedded bytes and labels other files. */
 export const AionChatFilePart = memo(function AionChatFilePart({
   part,
 }: AionChatFilePartProps) {
   const url = safeFileUrl(part.file.url);
-  const isImage = part.file.mediaType?.trim().toLowerCase().startsWith("image/");
+  const mediaType = part.file.mediaType?.split(";", 1)[0]?.trim().toLowerCase();
+  const isImage = mediaType && /^image\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mediaType);
   const name = part.file.name ?? (isImage ? "Image attachment" : "File attachment");
   const detail =
     part.file.mediaType ?? (part.file.bytes ? "Embedded file" : "File");
@@ -139,10 +137,16 @@ export const AionChatFilePart = memo(function AionChatFilePart({
     </span>
   );
 
-  return url && isImage ? (
-    // A changed URL starts a fresh preview, including after an expired link.
-    <AionChatImagePart key={url} url={url} name={name} fallback={attachment} />
-  ) : attachment;
+  if (!isImage || (!url && !part.file.bytes)) return attachment;
+  return (
+    <AionChatImagePart
+      url={url}
+      bytes={part.file.bytes}
+      mediaType={mediaType}
+      name={name}
+      fallback={attachment}
+    />
+  );
 });
 
 /**
